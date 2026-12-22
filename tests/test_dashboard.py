@@ -1,7 +1,9 @@
 import pytest
 import json
+from datetime import datetime, timedelta, timezone
 from httpx import AsyncClient
 from unittest.mock import patch
+from app.audit.models import AuditRecord
 from tests.test_webhooks import sign_payload
 
 
@@ -54,3 +56,36 @@ async def test_dashboard_endpoints(client: AsyncClient):
     stats_data = stats_resp.json()
     assert stats_data["total_decisions"] >= 1
     assert stats_data["total_volume"] >= 2500.0
+
+
+async def test_stats_report_decisions_without_using_model_scores(client, db_session):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    rows = [
+        ("HOLD", 1200.25, 0.2, now),
+        ("CAPTURE", 500.00, 0.9, now),
+        ("VERIFY", 600.00, 0.8, now),
+        ("PASS (shadow)", 100.00, 0.95, now),
+        ("HOLD", 5000.00, 0.95, now - timedelta(hours=25)),
+    ]
+    for index, (action, amount, score, timestamp) in enumerate(rows):
+        db_session.add(AuditRecord(
+            record_type="DECIDED",
+            tx_id=f"fs_stats_{index}",
+            action=action,
+            amount=amount,
+            p_fraud=score,
+            timestamp=timestamp,
+            previous_log_hash="fixture",
+            record_hash="fixture",
+        ))
+    await db_session.commit()
+
+    response = await client.get("/api/v1/dashboard/stats")
+    assert response.status_code == 200
+    assert response.json() == {
+        "period": "24h",
+        "total_decisions": 4,
+        "total_volume": 2400.25,
+        "held_volume": 1200.25,
+        "action_breakdown": {"CAPTURE": 1, "VERIFY": 1, "HOLD": 1, "PASS (shadow)": 1},
+    }

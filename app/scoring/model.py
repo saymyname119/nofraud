@@ -11,6 +11,7 @@ via the lifespan hook in main.py.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import pickle
@@ -64,13 +65,24 @@ class FraudModel:
             )
 
         logger.info(f"Loading ML artifact from {self._artifact_path}")
-        with open(self._artifact_path, "rb") as f:
-            self._model = pickle.load(f)
-
+        artifact = self._artifact_path.read_bytes()
+        self._model = pickle.loads(artifact)
+        embedded_version = self._model.get("version")
+        self._version = embedded_version or "unknown"
         if self._version_path.exists():
-            with open(self._version_path, "r") as f:
+            with self._version_path.open(encoding="utf-8") as f:
                 version_info = json.load(f)
-                self._version = version_info.get("version", "unknown")
+            declared_digest = version_info.get("artifact_sha256")
+            manifest_version = version_info.get("version")
+            digest_mismatch = declared_digest and declared_digest != hashlib.sha256(artifact).hexdigest()
+            version_mismatch = embedded_version and manifest_version != embedded_version
+            if digest_mismatch or version_mismatch:
+                logger.warning(
+                    "Ignoring model manifest %s because it does not match %s",
+                    self._version_path, self._artifact_path,
+                )
+            elif not embedded_version and manifest_version:
+                self._version = manifest_version
 
         logger.info(f"Model loaded: version={self._version}")
 
@@ -194,9 +206,10 @@ def get_model() -> FraudModel:
     return _model_instance
 
 
-def init_model(artifact_path: str, version_path: str) -> FraudModel:
+def init_model(artifact_path: str | Path, version_path: str | Path) -> FraudModel:
     """Called once during app startup."""
     global _model_instance
-    _model_instance = FraudModel(artifact_path, version_path)
-    _model_instance.load()
-    return _model_instance
+    model = FraudModel(artifact_path, version_path)
+    model.load()
+    _model_instance = model
+    return model

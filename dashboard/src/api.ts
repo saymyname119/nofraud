@@ -26,10 +26,9 @@ export interface AuditRecord {
 export interface CostStats {
   period: string;
   total_volume: number;
-  fraud_prevented: number;
-  false_positives_count: number;
+  held_volume: number;
   total_decisions: number;
-  action_breakdown: { CAPTURE: number; VERIFY: number; HOLD: number };
+  action_breakdown: Record<'CAPTURE' | 'VERIFY' | 'HOLD' | 'PASS (shadow)', number>;
 }
 
 export interface BreakerStatus {

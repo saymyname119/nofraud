@@ -1,4 +1,5 @@
 thresholds:
+  verify_threshold_ratio: 0.6
   amount_buckets:
   - max_amount: 500
     min_fraud_prob: 0.77
@@ -25,13 +26,9 @@ compliance:
   blocklisted_emails: []
   allowlisted_emails: []
   sanctioned_keywords: []
-velocity:
-  window_minutes: 5
-  max_tx_5min: 5
 model:
   artifact_path: ml/artifact/model.pkl
   version_path: ml/artifact/version.json
-  require_artifact: true
 step_up:
   payment_link_expiry_minutes: 15
   description: Please verify this payment to proceed

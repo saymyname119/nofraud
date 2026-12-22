@@ -7,8 +7,6 @@ from here; nothing else reads config files directly.
 from __future__ import annotations
 
 import hashlib
-import json
-import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -70,6 +68,14 @@ def get_amount_thresholds() -> list[dict]:
     return load_config()["thresholds"]["amount_buckets"]
 
 
+def get_verify_threshold_ratio() -> float:
+    """Return the ratio used to derive VERIFY from the amount bucket's HOLD threshold."""
+    ratio = float(load_config()["thresholds"].get("verify_threshold_ratio", 0.6))
+    if not 0 <= ratio <= 1:
+        raise ValueError("thresholds.verify_threshold_ratio must be between 0 and 1")
+    return ratio
+
+
 def get_cost_params() -> dict[str, float]:
     return load_config()["cost_params"]
 
@@ -96,10 +102,6 @@ def get_audit_cfg() -> dict:
 
 def get_compliance_lists() -> dict:
     return load_config().get("compliance", {})
-
-
-def get_velocity_cfg() -> dict:
-    return load_config().get("velocity", {})
 
 
 def get_step_up_cfg() -> dict:

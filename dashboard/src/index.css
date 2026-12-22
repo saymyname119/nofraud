@@ -356,6 +356,38 @@ h1, h2, h3, h4, h5, h6 {
   text-align: left;
 }
 
+.payment-table-container { overflow-x: auto; }
+
+.payment-table th,
+.payment-table td {
+  padding: var(--sp-4) var(--sp-6);
+}
+
+.payment-table .payment-toggle-cell {
+  width: 44px;
+  padding-inline: var(--sp-2);
+}
+
+.payment-toggle {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.payment-toggle:focus-visible {
+  outline: 2px solid var(--status-info);
+  outline-offset: -2px;
+}
+
+.payment-time { font-size: 0.875rem; }
+.payment-amount { font-size: 0.875rem; font-weight: 600; }
+
 .payment-row {
   transition: background var(--dur-fast) var(--ease);
 }
@@ -373,12 +405,25 @@ h1, h2, h3, h4, h5, h6 {
 
 .expanded-detail-grid {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 0.75fr);
   gap: 32px;
   align-items: start;
 }
 
 .expanded-detail-section { min-width: 0; }
+
+.payment-detail-field {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: var(--sp-2);
+}
+
+.payment-detail-field > :last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
 
 .show-mobile-only { display: none; }
 
@@ -454,6 +499,10 @@ h1, h2, h3, h4, h5, h6 {
    Responsive — Anthropic breakpoint: 768px
    ═══════════════════════════════════════════ */
 
+@media (max-width: 1100px) {
+  .main-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* Mobile-first: tablet / desktop (≥ 768px) styles are the default above */
 /* Below 768px: collapse to single column */
 @media (max-width: 768px) {
@@ -482,8 +531,23 @@ h1, h2, h3, h4, h5, h6 {
   }
 
   .expanded-detail-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-5);
+  }
+
+  .payment-table { table-layout: fixed; }
+
+  .payment-table th,
+  .payment-table td {
+    padding: var(--sp-3) var(--sp-2);
+    overflow-wrap: anywhere;
+  }
+
+  .payment-table .payment-toggle-cell { padding-inline: 0; }
+
+  .payment-table .badge {
+    max-width: 100%;
+    white-space: normal;
   }
 
   .cost-stats-grid {

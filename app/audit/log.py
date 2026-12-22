@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, func, Integer
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.models import AuditRecord
@@ -256,21 +256,3 @@ async def get_all_records(session: AsyncSession, limit: int | None = None) -> li
         prev_hash = rec.record_hash
 
     return output
-
-
-async def get_stats(session: AsyncSession) -> dict:
-    """Return summary stats for the dashboard cost counter."""
-    result = await session.execute(
-        select(
-            func.count(AuditRecord.id).label("total"),
-            func.sum(
-                func.cast(AuditRecord.action == "HOLD", Integer) * AuditRecord.amount
-            ).label("fraud_paused"),
-        ).where(AuditRecord.record_type == "DECIDED")
-    )
-    row = result.one_or_none()
-    return {
-        "total_decisions": row.total if row else 0,
-        "fraud_paused_inr": float(row.fraud_paused or 0),
-        "false_declines": 0,   # by design: we never hard-decline
-    }

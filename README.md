@@ -1,8 +1,6 @@
 # AegisPay — Autonomous Real-Time Payment Fraud Defense on Razorpay
 
-AegisPay turns Razorpay's `authorize → capture` window into an autonomous, reversible fraud defense checkpoint. It scores every payment in real time (~200 ms) and only captures the funds if safe.
-
-Genuine customers never get falsely declined, and fraud gets held before money ever settles.
+AegisPay scores authorized Razorpay payments and applies a capture, verification, or hold policy within the authorization window.
 
 ---
 
@@ -12,7 +10,7 @@ Genuine customers never get falsely declined, and fraud gets held before money e
 Customer Pays → Razorpay Authorizes (Funds reserved, NOT captured)
                           │
                           ▼ Webhook: payment.authorized
-                    AegisPay Scoring API (~200ms)
+                    AegisPay Scoring API
                           │
         ┌─────────────────┼─────────────────┐
      LOW risk          MEDIUM risk       HIGH risk
@@ -21,7 +19,7 @@ Customer Pays → Razorpay Authorizes (Funds reserved, NOT captured)
 ```
 
 1. **Reversible Hold**: Orders use Razorpay's delayed capture (`payment_capture = 0`). The money is reserved, but not settled.
-2. **Real-time Explainable AI**: Combines an **XGBoost classifier** (trained on IEEE-CIS) with an **Isolation Forest anomaly signal**, calibrated using isotonic regression. Every score includes top human-readable **SHAP reason codes**.
+2. **Explainable scoring**: The training pipeline can blend **XGBoost** and **Isolation Forest**. The bundled IEEE-CIS model uses calibrated XGBoost scores with **SHAP reason codes**.
 3. **Amount-Aware Thresholds**: A ₹100 payment needs near-certainty to pause; a ₹50,000 payment faces stricter scrutiny.
 4. **Tamper-Evident Audit Trail**: Every decision is logged into an append-only SHA-256 hash chain.
 5. **Live Merchant Dashboard**: Real-time event streaming (SSE) showing transactions, reason breakdowns, and audit integrity.
@@ -109,8 +107,11 @@ Key tunables live in [`config.yaml`](config.yaml):
 | `razorpay.mock_mode` | Simulate Razorpay API responses without real keys | `true` |
 | `shadow_mode` | Score and log decisions without executing adverse actions | `false` |
 | `thresholds.amount_buckets` | Amount-tiered risk cutoffs | Configured |
+| `thresholds.verify_threshold_ratio` | Multiplier applied to each HOLD cutoff to determine when VERIFY starts | `0.6` |
 | `circuit_breaker.hold_rate_threshold` | Max hold percentage before fail-open safety trips | `0.05` (5%) |
-| `velocity.max_tx_5min` | Velocity limit for single customer within 5-minute window | `5` |
+| `model.artifact_path`, `model.version_path` | Model and manifest paths, relative to the repository root or absolute | `ml/artifact/model.pkl`, `ml/artifact/version.json` |
+
+The velocity feature windows stay fixed at the durations expected by the trained model. The dashboard reports recorded decision counts and amounts from the last 24 hours. `/api/v1/dashboard/stats` returns `held_volume` and `action_breakdown` for those figures.
 
 ---
 
