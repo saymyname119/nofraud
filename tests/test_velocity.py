@@ -19,7 +19,6 @@ from sqlalchemy import select
 from app.velocity import compute_velocity, record_transaction
 from app.idempotency import check_cache, store_decision, purge_expired
 from app.audit.models import VelocityRecord, DecisionCache
-from tests.conftest import TestingSessionLocal
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import './App.css';
 import { fetchPayments, fetchAuditLog, fetchStats, useSSE } from './api';
 import type { PaymentDecision, AuditRecord, CostStats } from './api';
@@ -12,32 +12,36 @@ function App() {
   const [payments, setPayments] = useState<PaymentDecision[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditRecord[]>([]);
   const [stats, setStats] = useState<CostStats | null>(null);
-  const [isLive, setIsLive] = useState(true);
+  const [isLive, setIsLive] = useState(false);
 
   const lastEventId = useSSE();
 
-  const loadData = useCallback(async () => {
-    try {
-      const [pData, aData, sData] = await Promise.all([
-        fetchPayments(),
-        fetchAuditLog(),
-        fetchStats()
-      ]);
-      setPayments(pData);
-      setAuditLogs(aData);
-      setStats(sData);
-      setIsLive(true);
-    } catch (err) {
-      console.error("Failed to fetch dashboard data:", err);
-      setIsLive(false);
-    }
-  }, []);
-
-  useEffect(() => { loadData(); }, [loadData]);
-
   useEffect(() => {
-    if (lastEventId) loadData();
-  }, [lastEventId, loadData]);
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    async function loadData() {
+      try {
+        const [pData, aData, sData] = await Promise.all([
+          fetchPayments(signal),
+          fetchAuditLog(signal),
+          fetchStats(signal),
+        ]);
+        if (signal.aborted) return;
+        setPayments(pData);
+        setAuditLogs(aData);
+        setStats(sData);
+        setIsLive(true);
+      } catch (err) {
+        if (signal.aborted) return;
+        console.error('Failed to fetch dashboard data:', err);
+        setIsLive(false);
+      }
+    }
+
+    void loadData();
+    return () => controller.abort();
+  }, [lastEventId]);
 
   return (
     <>

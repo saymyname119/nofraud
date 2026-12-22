@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import AsyncGenerator
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 
 from app.audit.models import Base
@@ -46,6 +47,15 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     logger.info("Database initialised (SQLite WAL mode recommended for production)")
+
+
+async def begin_payment_write(session: AsyncSession) -> None:
+    """Serialize the replay check and audit append with other payment writers."""
+    dialect = session.get_bind().dialect.name
+    if dialect == "sqlite":
+        await session.execute(text("BEGIN IMMEDIATE"))
+    elif dialect == "postgresql":
+        await session.execute(text("LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE"))
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:

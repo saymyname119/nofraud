@@ -43,6 +43,10 @@ async def score_payment(
         velocity=velocity,
         email_domain_encoder=email_domain_encoder,
         device_info_encoder=device_info_encoder,
+        product_encoder=artifact.get("product_encoder"),
+        card4_encoder=artifact.get("card4_encoder"),
+        card6_encoder=artifact.get("card6_encoder"),
+        device_type_encoder=artifact.get("device_type_encoder"),
     )
 
     logger.debug(f"Feature vector built: amount={fv.TransactionAmt}, hash={fv.to_hash()[:16]}...")

@@ -8,26 +8,61 @@ Spec §10.1:
 """
 from __future__ import annotations
 
-import hmac
 import hashlib
+import hmac
+import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.action import action_handler
 from app.audit import log as audit_log
 from app.config import get_settings
-from app.database import get_session
+from app.database import begin_payment_write, get_session
 from app.decision.engine import decide
-from app.idempotency import check_cache, store_decision
+from app.idempotency import check_cache, find_recorded_payment, store_decision
 from app.velocity import compute_velocity, record_transaction
 from app.sse import broadcaster
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+class PaymentCard(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    last4: str | None = None
+    network: str | None = None
+    type: str | None = None
+
+
+class PaymentNotes(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    name: str | None = None
+    email: str | None = None
+    device_info: str | None = None
+
+
+class AuthorizedPayment(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    amount: Annotated[int, Field(gt=0, le=2**63 - 1)]
+    email: str | None = None
+    method: str | None = None
+    user_agent: str | None = None
+    notes: PaymentNotes | None = None
+    card: PaymentCard | None = None
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def empty_notes(cls, value: Any) -> Any:
+        return None if value == [] else value
 
 
 async def verify_signature(request: Request) -> bytes:
@@ -50,7 +85,6 @@ async def verify_signature(request: Request) -> bytes:
 
 @router.post("/razorpay")
 async def razorpay_webhook(
-    request: Request,
     body: bytes = Depends(verify_signature),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
@@ -59,26 +93,33 @@ async def razorpay_webhook(
     Executes the entire FraudSpike transaction lifecycle.
     """
     try:
-        import json
         payload = json.loads(body.decode())
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Expected a webhook object")
 
     event_type = payload.get("event")
     if event_type != "payment.authorized":
         # We only score authorizations
         return {"status": "ignored", "reason": "not payment.authorized"}
 
-    payment = payload.get("payload", {}).get("payment", {}).get("entity", {})
-    payment_id = payment.get("id")
-    if not payment_id:
-        raise HTTPException(status_code=400, detail="Missing payment_id")
+    try:
+        payment = payload["payload"]["payment"]["entity"]
+        payment_id = AuthorizedPayment.model_validate(payment).id
+    except (KeyError, TypeError, ValidationError):
+        raise HTTPException(status_code=400, detail="Invalid authorized payment")
+
+    # Lock before reading the cache or the chain head, so simultaneous
+    # deliveries cannot execute twice or fork the audit chain.
+    await begin_payment_write(session)
 
     # 1. Idempotency Check (spec §11 #8)
     cached = await check_cache(session, payment)
-    if cached:
-        # Return success immediately; don't re-execute action.
-        return {"status": "ok", "tx_id": cached.tx_id, "cached": True}
+    existing_tx_id = cached.tx_id if cached else await find_recorded_payment(session, payment_id)
+    if existing_tx_id:
+        return {"status": "ok", "tx_id": existing_tx_id, "cached": True}
 
     # 2. Velocity Extraction
     velocity = await compute_velocity(session, payment)
@@ -87,7 +128,7 @@ async def razorpay_webhook(
     decision = await decide(payment, velocity)
 
     # 4. Journal DECIDED (Append-only hash chain)
-    decided_record = await audit_log.append_decided(
+    await audit_log.append_decided(
         session,
         tx_id=decision.tx_id,
         payment_id=payment_id,
@@ -122,8 +163,7 @@ async def razorpay_webhook(
         decision.action, decision.p_fraud, decision.reasons
     )
 
-    # 8. Broadcast to dashboard
+    await session.commit()
     await broadcaster.broadcast("new_payment", {"tx_id": decision.tx_id})
 
-    await session.commit()
     return {"status": "ok", "tx_id": decision.tx_id}

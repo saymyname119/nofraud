@@ -178,7 +178,7 @@ class FeatureVector:
 # These dicts are fitted during training and saved in the model artifact.
 # Here we define the DEFAULT fallback mapping for inference-time unknown values.
 
-PRODUCT_CODES = {"W": 0, "H": 1, "C": 2, "S": 3, "R": 4}
+PRODUCT_CODES = {"w": 0, "h": 1, "c": 2, "s": 3, "r": 4}
 CARD4_CODES = {"visa": 0, "mastercard": 1, "american express": 2, "discover": 3}
 CARD6_CODES = {"debit": 0, "credit": 1, "charge card": 2}
 DEVICE_TYPE_CODES = {"desktop": 0, "mobile": 1, "tablet": 2}
@@ -213,6 +213,11 @@ def build_feature_vector(
     velocity: dict[str, float],
     email_domain_encoder: dict[str, int],
     device_info_encoder: dict[str, int],
+    *,
+    product_encoder: dict[str, int] | None = None,
+    card4_encoder: dict[str, int] | None = None,
+    card6_encoder: dict[str, int] | None = None,
+    device_type_encoder: dict[str, int] | None = None,
 ) -> FeatureVector:
     """
     Convert a Razorpay payment.authorized webhook payload + velocity counts
@@ -237,13 +242,11 @@ def build_feature_vector(
     email = (notes.get("email") or payment.get("email") or "").lower()
     email_domain = extract_email_domain(email) or ""
 
-    method = payment.get("method", "card")
-    bank = (payment.get("bank") or "").lower()
-    wallet = (payment.get("wallet") or "").lower()
+    method = (payment.get("method") or "card").strip().lower()
 
     # Map Razorpay method to ProductCD proxy
-    product_map = {"card": "W", "netbanking": "H", "upi": "C", "wallet": "S", "emi": "R"}
-    product_str = product_map.get(method, "W")
+    product_map = {"card": "w", "netbanking": "h", "upi": "c", "wallet": "s", "emi": "r"}
+    product_str = product_map.get(method)
 
     card = payment.get("card") or {}
     card_network = (card.get("network") or "").lower()
@@ -266,19 +269,19 @@ def build_feature_vector(
     is_weekend = 1.0 if dow >= 5 else 0.0
 
     # Email domain encoding
-    email_code = email_domain_encoder.get(email_domain, UNKNOWN_CODE)
-    device_code = device_info_encoder.get(device_info_raw[:50], UNKNOWN_CODE)
+    email_code = encode_categorical(email_domain, email_domain_encoder)
+    device_code = encode_categorical(device_info_raw[:50], device_info_encoder)
 
     import math
     c5 = float(velocity.get("count_card_1hr", 0))
 
     return FeatureVector(
         TransactionAmt=amount,
-        ProductCD=encode_categorical(product_str, PRODUCT_CODES),
-        card4=encode_categorical(card_network, CARD4_CODES),
-        card6=encode_categorical(card_type, CARD6_CODES),
+        ProductCD=encode_categorical(product_str, product_encoder or PRODUCT_CODES),
+        card4=encode_categorical(card_network, card4_encoder or CARD4_CODES),
+        card6=encode_categorical(card_type, card6_encoder or CARD6_CODES),
         P_emaildomain=email_code,
-        DeviceType=encode_categorical(device_type_str, DEVICE_TYPE_CODES),
+        DeviceType=encode_categorical(device_type_str, device_type_encoder or DEVICE_TYPE_CODES),
         DeviceInfo=device_code,
         C1=float(velocity.get("count_tx_5min", 0)),
         C2=float(velocity.get("count_tx_1hr", 0)),

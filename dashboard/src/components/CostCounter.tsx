@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CostStats } from '../api';
 import { IndianRupee, ShieldCheck, AlertCircle } from 'lucide-react';
 
@@ -8,30 +8,30 @@ interface Props {
 
 export function CostCounter({ stats }: Props) {
   const [animatedFraud, setAnimatedFraud] = useState(0);
+  const currentFraud = useRef(0);
+  const targetFraud = stats?.fraud_prevented;
 
-  // Simple animation for the big number
   useEffect(() => {
-    if (!stats) return;
-    let start = animatedFraud;
-    const end = stats.fraud_prevented;
+    if (targetFraud === undefined) return;
+    const start = currentFraud.current;
+    const end = targetFraud;
     const duration = 1000;
     const startTime = performance.now();
+    let frame: number;
 
     const animate = (time: number) => {
-      const elapsed = time - startTime;
-      const progress = Math.min(elapsed / duration, 1);
-      
-      // Easing out function
+      const progress = Math.min((time - startTime) / duration, 1);
       const easeProgress = 1 - Math.pow(1 - progress, 3);
-      setAnimatedFraud(Math.floor(start + (end - start) * easeProgress));
-
+      currentFraud.current = Math.floor(start + (end - start) * easeProgress);
+      setAnimatedFraud(currentFraud.current);
       if (progress < 1) {
-        requestAnimationFrame(animate);
+        frame = requestAnimationFrame(animate);
       }
     };
-    
-    requestAnimationFrame(animate);
-  }, [stats?.fraud_prevented]);
+
+    frame = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(frame);
+  }, [targetFraud]);
 
   if (!stats) {
     return (

@@ -43,6 +43,10 @@ async def test_dashboard_endpoints(client: AsyncClient):
     audit_data = audit_resp.json()
     assert "logs" in audit_data
     assert len(audit_data["logs"]) >= 2  # DECIDED + ACTION_RESULT
+    assert all(record["hash_valid"] for record in audit_data["logs"])
+
+    limited_audit = await client.get("/api/v1/dashboard/audit", params={"limit": 1})
+    assert limited_audit.json()["logs"] == audit_data["logs"][-1:]
 
     # Test /api/v1/dashboard/stats
     stats_resp = await client.get("/api/v1/dashboard/stats")

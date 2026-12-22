@@ -31,8 +31,8 @@ Customer Pays → Razorpay Authorizes (Funds reserved, NOT captured)
 ## 🚀 Quickstart
 
 ### Prerequisites
-- Python 3.10+
-- Node.js 18+ (for frontend dashboard)
+- Python 3.11+
+- Node.js 20.19+ or 22.12+ (for frontend dashboard)
 - Docker (optional, for containerized run)
 
 ### Option 1: Docker (Recommended)
@@ -49,6 +49,8 @@ docker compose up --build
 ```
 - API & Swagger docs: `http://localhost:8000/docs`
 - Live Dashboard: `http://localhost:8000`
+
+Compose stores SQLite data on the `aegispay-data` volume. If upgrading an existing Compose deployment that used `/app/aegispay.db`, stop the old container and back up that database before replacing the container. Restore the backup as `aegispay.db` in the volume.
 
 ---
 
@@ -75,7 +77,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 In a separate terminal:
 ```bash
 cd dashboard
-npm install
+npm ci
 npm run dev
 ```
 Open `http://localhost:5173` in your browser.
@@ -90,12 +92,11 @@ You can test the entire pipeline end-to-end (scoring, actions, dashboard events,
 python scripts/seed_demo.py
 ```
 
-This triggers 3 representative scenarios:
-- **₹499 Normal Payment:** Safe transaction → Auto-captured (`CAPTURE`).
-- **₹45,000 High-Value:** Unusual amount/device pattern → Step-up link generated (`VERIFY`).
-- **3× Rapid ₹80,000 Payments:** Disposable email & velocity burst → Paused (`HOLD`).
+The script submits a ₹499 purchase, a ₹45,000 purchase, and three rapid ₹80,000 purchases. The model, configured thresholds, and recent payment history determine each action.
 
-Watch the dashboard at `http://localhost:5173` update in real time.
+Set `RAZORPAY_WEBHOOK_SECRET` in the environment or `.env` to match the server. Use `--secret` to override it. The demo exits with an error if any payment is rejected.
+
+Watch the dashboard at `http://localhost:8000` with Docker or `http://localhost:5173` with Vite.
 
 ---
 
@@ -162,7 +163,7 @@ nofraud/
 ```bash
 pytest tests/
 ```
-All 10 integration and unit tests validate:
+The integration and unit tests cover:
 - Webhook signature security and idempotency replay.
 - Policy and circuit breaker fail-safe behaviors.
 - SHA-256 hash-chain verification and tamper detection.

@@ -4,7 +4,7 @@
 FROM node:20-alpine AS frontend-builder
 WORKDIR /app/dashboard
 COPY dashboard/package*.json ./
-RUN npm install
+RUN npm ci
 COPY dashboard/ ./
 RUN npm run build
 

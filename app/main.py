@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Depends, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi.staticfiles import StaticFiles
 
 from app.api import webhooks, dashboard
-from app.database import init_db, get_session
+from app.database import init_db
 from app.config import get_settings
 from app.scoring.model import init_model
 
 logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @asynccontextmanager
@@ -52,6 +54,11 @@ def create_app() -> FastAPI:
 
     app.include_router(webhooks.router, prefix="/api/v1/webhooks", tags=["Webhooks"])
     app.include_router(dashboard.router, prefix="/api/v1/dashboard", tags=["Dashboard"])
+
+    dashboard_dist = ROOT / "dashboard" / "dist"
+    if (dashboard_dist / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=dashboard_dist, html=True), name="dashboard")
+
     return app
 
 app = create_app()

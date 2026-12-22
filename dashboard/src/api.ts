@@ -20,6 +20,7 @@ export interface AuditRecord {
   timestamp: string;
   previous_log_hash: string;
   record_hash: string;
+  hash_valid: boolean;
 }
 
 export interface CostStats {
@@ -39,22 +40,22 @@ export interface BreakerStatus {
 
 const API_BASE = '/api/v1/dashboard';
 
-export async function fetchPayments(): Promise<PaymentDecision[]> {
-  const res = await fetch(`${API_BASE}/payments`);
+export async function fetchPayments(signal?: AbortSignal): Promise<PaymentDecision[]> {
+  const res = await fetch(`${API_BASE}/payments`, { signal });
   if (!res.ok) throw new Error('Failed to fetch payments');
   const data = await res.json();
   return data.payments;
 }
 
-export async function fetchAuditLog(): Promise<AuditRecord[]> {
-  const res = await fetch(`${API_BASE}/audit`);
+export async function fetchAuditLog(signal?: AbortSignal): Promise<AuditRecord[]> {
+  const res = await fetch(`${API_BASE}/audit`, { signal });
   if (!res.ok) throw new Error('Failed to fetch audit log');
   const data = await res.json();
   return data.logs;
 }
 
-export async function fetchStats(): Promise<CostStats> {
-  const res = await fetch(`${API_BASE}/stats`);
+export async function fetchStats(signal?: AbortSignal): Promise<CostStats> {
+  const res = await fetch(`${API_BASE}/stats`, { signal });
   if (!res.ok) throw new Error('Failed to fetch stats');
   return await res.json();
 }
@@ -79,6 +80,7 @@ export function useSSE(endpoint: string = `${API_BASE}/events`) {
 
     const connect = () => {
       eventSource = new EventSource(endpoint);
+      eventSource.onopen = () => setLastEventId('connected-' + Date.now());
       
       // The backend broadcasts named events: "event: new_payment\ndata: ...\n\n"
       // EventSource.onmessage only fires for UNNAMED events.
