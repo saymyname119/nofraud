@@ -46,68 +46,28 @@ function App() {
 
   return (
     <>
-      {/* ── Sticky top nav bar ── */}
-      <header className="app-header" style={{
-        boxShadow: 'none',
-        borderBottom: '1px solid var(--ant-border-subtle)',
-        paddingTop: '32px',
-        paddingBottom: '32px',
-        backgroundColor: 'transparent'
-      }}>
-        <div className="flex items-center gap-4">
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            background: 'transparent',
-            border: '1px solid var(--ant-border-strong)',
-            borderRadius: '4px',
-            padding: '8px'
-          }}>
-            <Shield size={24} style={{ color: 'var(--ant-primary)' }} />
+      <header className="app-header">
+        <div className="app-header-inner">
+          <div className="app-brand">
+            <span className="app-brand-icon"><Shield size={22} aria-hidden /></span>
+            <div>
+              <h1>AegisPay</h1>
+              <p>Payment risk dashboard</p>
+            </div>
           </div>
-          <div>
-            <h1
-              style={{
-                fontFamily: 'var(--font-serif)',
-                fontSize: '1.5rem',
-                fontWeight: 400,
-                letterSpacing: '0',
-                lineHeight: 1,
-                color: 'var(--ant-text)',
-                fontStyle: 'italic'
-              }}
-            >
-              AegisPay
-            </h1>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '13px', marginTop: '4px', letterSpacing: '0.02em', fontWeight: 500 }}>
-              Autonomous Risk Intelligence & Payment Defense
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {isLive ? (
-            <span className="badge success flex items-center gap-1 animate-pulse" style={{ background: 'transparent', border: '1px solid var(--status-success)', color: 'var(--status-success)' }}>
-              <Activity size={12} /> LIVE
-            </span>
-          ) : (
-            <span className="badge danger" style={{ background: 'transparent', border: '1px solid var(--status-danger)', color: 'var(--status-danger)' }}>DISCONNECTED</span>
-          )}
+          <span className={`badge ${isLive ? 'success' : 'danger'}`} role="status">
+            {isLive && <Activity size={12} aria-hidden />}
+            {isLive ? 'LIVE' : 'OFFLINE'}
+          </span>
         </div>
       </header>
 
-      {/* ── Page content ── */}
-      <div className="container">
+      <main className="container">
         <PaymentPrediction />
         {/* Stats + Circuit Breaker row */}
         <section className="stats-row animate-slide-up" style={{ animationDelay: '60ms' }}>
-          <div style={{ flex: '1 1 0' }}>
-            <CostCounter stats={stats} />
-          </div>
-          <div className="breaker-column">
-            <CircuitBreakerPanel refreshKey={lastEventId} />
-          </div>
+          <CostCounter stats={stats} />
+          <CircuitBreakerPanel refreshKey={lastEventId} />
         </section>
 
         {/* Main Grid: Table + Audit Log */}
@@ -115,7 +75,7 @@ function App() {
           <PaymentTable payments={payments} />
           <AuditLog logs={auditLogs} />
         </section>
-      </div>
+      </main>
     </>
   );
 }

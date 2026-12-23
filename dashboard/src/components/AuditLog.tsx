@@ -41,7 +41,7 @@ export function AuditLog({ logs }: Props) {
               {/* The Block */}
               <div 
                 style={{ 
-                  background: 'rgba(0,0,0,0.2)', 
+                  background: 'var(--ant-background)',
                   border: `1px solid ${isBroken ? 'rgba(239, 68, 68, 0.5)' : 'var(--panel-border)'}`,
                   borderRadius: 'var(--radius-sm)',
                   padding: '1rem',

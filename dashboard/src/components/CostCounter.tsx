@@ -15,7 +15,7 @@ const actions = [
 export function CostCounter({ stats }: Props) {
   if (!stats) {
     return (
-      <div className="glass-panel" style={{ padding: '2rem', textAlign: 'center' }}>
+      <div className="glass-panel cost-panel" style={{ textAlign: 'center' }}>
         <p className="text-muted animate-pulse">Loading stats...</p>
       </div>
     );
@@ -28,7 +28,7 @@ export function CostCounter({ stats }: Props) {
   const total = breakdown.reduce((sum, action) => sum + action.count, 0);
 
   return (
-    <div className="glass-panel" style={{ padding: '2rem' }}>
+    <div className="glass-panel cost-panel">
       <div className="flex justify-between items-center gap-2 header" style={{ borderBottom: '1px solid var(--ant-border-mid)', paddingBottom: '1rem', marginBottom: '1.5rem' }}>
         <h2 className="text-xl font-semibold flex items-center gap-2" style={{ fontFamily: 'var(--font-serif)', fontStyle: 'italic', fontWeight: 400 }}>
           <ShieldCheck size={24} style={{ color: 'var(--status-info)' }} />
