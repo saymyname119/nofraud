@@ -40,9 +40,6 @@ export function PaymentTable({ payments }: Props) {
           <Clock size={20} className="text-secondary" />
           Recent Transactions
         </h3>
-        <span className="badge neutral animate-pulse" style={{ fontSize: '0.65rem' }}>
-          Live
-        </span>
       </div>
       
       <div className="payment-table-container">

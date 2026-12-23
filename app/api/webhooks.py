@@ -20,12 +20,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.action import action_handler
-from app.audit import log as audit_log
 from app.config import get_settings
-from app.database import begin_payment_write, get_session
-from app.decision.engine import decide
-from app.idempotency import check_cache, find_recorded_payment, store_decision
-from app.velocity import compute_velocity, record_transaction
+from app.database import get_session
+from app.payments import process_authorization
 from app.sse import broadcaster
 
 logger = logging.getLogger(__name__)
@@ -108,64 +105,14 @@ async def razorpay_webhook(
 
     try:
         payment = payload["payload"]["payment"]["entity"]
-        payment_id = AuthorizedPayment.model_validate(payment).id
+        AuthorizedPayment.model_validate(payment)
     except (KeyError, TypeError, ValidationError):
         raise HTTPException(status_code=400, detail="Invalid authorized payment")
     received_at = int(datetime.now(timezone.utc).timestamp())
 
-    # Lock before reading the cache or the chain head, so simultaneous
-    # deliveries cannot execute twice or fork the audit chain.
-    await begin_payment_write(session)
-
-    # 1. Idempotency Check (spec §11 #8)
-    cached = await check_cache(session, payment)
-    existing_tx_id = cached.tx_id if cached else await find_recorded_payment(session, payment_id)
-    if existing_tx_id:
-        return {"status": "ok", "tx_id": existing_tx_id, "cached": True}
-
-    # 2. Velocity Extraction
-    velocity = await compute_velocity(session, payment, received_at=received_at)
-
-    # 3. Decision Engine (Pure logic)
-    decision = await decide(payment, velocity)
-
-    # 4. Journal DECIDED (Append-only hash chain)
-    await audit_log.append_decided(
-        session,
-        tx_id=decision.tx_id,
-        payment_id=payment_id,
-        amount=decision.amount,
-        p_fraud=decision.p_fraud,
-        action=decision.effective_action,
-        escalate=decision.escalate,
-        reasons=decision.reasons,
-        layer_verdicts=decision.layer_verdicts,
-        feature_vector_hash=decision.feature_vector_hash,
-        model_version=decision.model_version,
-        config_hash=decision.config_hash,
-        shadow_mode=decision.shadow_mode,
+    result = await process_authorization(
+        session, payment, received_at=received_at, execute_action=action_handler.execute,
     )
-
-    # 5. Execute Action (I/O)
-    status, rp_response = await action_handler.execute(decision, payment)
-
-    # 6. Journal ACTION_RESULT
-    await audit_log.append_action_result(
-        session,
-        tx_id=decision.tx_id,
-        payment_id=payment_id,
-        action_status=status,
-        razorpay_response=rp_response,
-    )
-
-    # 7. Update State (Velocity + Idempotency)
-    await record_transaction(session, payment, decision.tx_id, received_at=received_at)
-    await store_decision(
-        session, payment, decision.tx_id, payment_id,
-        decision.action, decision.p_fraud, decision.reasons
-    )
-
-    await session.commit()
-    await broadcaster.broadcast("new_payment", {"tx_id": decision.tx_id})
-
-    return {"status": "ok", "tx_id": decision.tx_id}
+    if not result.get("cached"):
+        await broadcaster.broadcast("new_payment", {"tx_id": result["tx_id"]})
+    return result

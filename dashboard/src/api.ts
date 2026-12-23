@@ -37,6 +37,16 @@ export interface BreakerStatus {
   opened_at: number | null;
 }
 
+export type DashboardMode = 'payments' | 'demo';
+
+export interface DashboardSnapshot {
+  payments: PaymentDecision[];
+  logs: AuditRecord[];
+  stats: CostStats;
+  breaker: BreakerStatus;
+  gateway: 'simulation' | 'mock' | 'razorpay';
+}
+
 const API_BASE = '/api/v1/dashboard';
 
 export interface PredictionInput {
@@ -105,29 +115,10 @@ export function compareCustomPaymentHistory(payment: PredictionInput, history: P
   );
 }
 
-export async function fetchPayments(signal?: AbortSignal): Promise<PaymentDecision[]> {
-  const res = await fetch(`${API_BASE}/payments`, { signal });
-  if (!res.ok) throw new Error('Failed to fetch payments');
-  const data = await res.json();
-  return data.payments;
-}
-
-export async function fetchAuditLog(signal?: AbortSignal): Promise<AuditRecord[]> {
-  const res = await fetch(`${API_BASE}/audit`, { signal });
-  if (!res.ok) throw new Error('Failed to fetch audit log');
-  const data = await res.json();
-  return data.logs;
-}
-
-export async function fetchStats(signal?: AbortSignal): Promise<CostStats> {
-  const res = await fetch(`${API_BASE}/stats`, { signal });
-  if (!res.ok) throw new Error('Failed to fetch stats');
-  return await res.json();
-}
-
-export async function fetchBreakerStatus(): Promise<BreakerStatus> {
-  const res = await fetch(`${API_BASE}/breaker`);
-  if (!res.ok) throw new Error('Failed to fetch breaker status');
+export async function fetchDashboard(mode: DashboardMode, signal: AbortSignal): Promise<DashboardSnapshot> {
+  const route = mode === 'demo' ? 'demo' : 'snapshot';
+  const res = await fetch(`${API_BASE}/${route}`, { signal });
+  if (!res.ok) throw new Error('Failed to fetch dashboard');
   return await res.json();
 }
 
@@ -136,15 +127,16 @@ export async function fetchBreakerStatus(): Promise<BreakerStatus> {
  * Uses addEventListener for named events (the backend sends "event: new_payment").
  * Automatically reconnects on drop.
  */
-export function useSSE(endpoint: string = `${API_BASE}/events`) {
+export function useSSE(enabled: boolean) {
   const [lastEventId, setLastEventId] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     let eventSource: EventSource;
     let retryTimeout: ReturnType<typeof setTimeout>;
 
     const connect = () => {
-      eventSource = new EventSource(endpoint);
+      eventSource = new EventSource(`${API_BASE}/events`);
       eventSource.onopen = () => setLastEventId('connected-' + Date.now());
       
       // The backend broadcasts named events: "event: new_payment\ndata: ...\n\n"
@@ -173,7 +165,7 @@ export function useSSE(endpoint: string = `${API_BASE}/events`) {
       clearTimeout(retryTimeout);
       if (eventSource) eventSource.close();
     };
-  }, [endpoint]);
+  }, [enabled]);
 
   return lastEventId;
 }

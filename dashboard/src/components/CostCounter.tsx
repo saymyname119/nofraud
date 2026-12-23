@@ -2,7 +2,8 @@ import type { CostStats } from '../api';
 import { IndianRupee, ShieldCheck } from 'lucide-react';
 
 interface Props {
-  stats: CostStats | null;
+  stats: CostStats;
+  demo: boolean;
 }
 
 const actions = [
@@ -12,15 +13,7 @@ const actions = [
   { key: 'PASS (shadow)', label: 'Shadow pass', color: 'var(--text-muted)' },
 ] as const;
 
-export function CostCounter({ stats }: Props) {
-  if (!stats) {
-    return (
-      <div className="glass-panel cost-panel" style={{ textAlign: 'center' }}>
-        <p className="text-muted animate-pulse">Loading stats...</p>
-      </div>
-    );
-  }
-
+export function CostCounter({ stats, demo }: Props) {
   const breakdown = actions.map((action) => ({
     ...action,
     count: stats.action_breakdown[action.key],
@@ -34,7 +27,7 @@ export function CostCounter({ stats }: Props) {
           <ShieldCheck size={24} style={{ color: 'var(--status-info)' }} />
           Payment activity
         </h2>
-        <span className="badge neutral">Last {stats.period}</span>
+        <span className="badge neutral">{demo ? 'Sample run' : `Last ${stats.period}`}</span>
       </div>
 
       <div className="cost-stats-grid">

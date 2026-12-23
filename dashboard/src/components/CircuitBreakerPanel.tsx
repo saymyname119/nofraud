@@ -3,46 +3,14 @@
  *
  * Shows OPEN/CLOSED state, current hold rate, and a visual indicator.
  */
-import { useEffect, useState } from 'react';
 import { Zap, ZapOff } from 'lucide-react';
-import { fetchBreakerStatus } from '../api';
 import type { BreakerStatus } from '../api';
 
 interface Props {
-  refreshKey?: string | null;  // trigger refetch when this changes (from SSE)
+  status: BreakerStatus;
 }
 
-export function CircuitBreakerPanel({ refreshKey }: Props) {
-  const [status, setStatus] = useState<BreakerStatus | null>(null);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchBreakerStatus()
-      .then((data) => { if (!cancelled) { setStatus(data); setError(false); } })
-      .catch(() => { if (!cancelled) setError(true); });
-    return () => { cancelled = true; };
-  }, [refreshKey]);
-
-  if (error) {
-    return (
-      <div className="glass-panel breaker-panel" style={{ padding: '1.25rem' }}>
-        <div className="flex items-center gap-2">
-          <ZapOff size={18} style={{ color: 'var(--text-muted)' }} />
-          <span className="text-sm text-muted">Breaker status unavailable</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (!status) {
-    return (
-      <div className="glass-panel breaker-panel" style={{ padding: '1.25rem' }}>
-        <span className="text-sm text-muted animate-pulse">Loading breaker…</span>
-      </div>
-    );
-  }
-
+export function CircuitBreakerPanel({ status }: Props) {
   const isOpen = status.state === 'OPEN';
 
   return (

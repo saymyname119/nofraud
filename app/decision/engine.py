@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.config import get_compliance_lists, get_config_hash, is_shadow_mode
-from app.decision.circuit_breaker import get_breaker
+from app.decision.circuit_breaker import CircuitBreaker, get_breaker
 from app.decision.cost import apply_velocity_review, select_action
 from app.scoring.model import ScoringResult
 from app.scoring.pipeline import score_payment
@@ -63,6 +63,8 @@ class DecisionResult:
 async def decide(
     payment: dict[str, Any],
     velocity: dict[str, float],
+    *,
+    breaker: CircuitBreaker | None = None,
 ) -> DecisionResult:
     """
     Run the full decision pipeline for one payment.authorized event.
@@ -149,7 +151,8 @@ async def decide(
     # ── Layer 4: Circuit breaker ─────────────────────────────────────────────
     # If OPEN: bypass ML, default to CAPTURE.
     # Layers 1 + 2 have already run, so the floor policy is preserved.
-    breaker = get_breaker()
+    if breaker is None:
+        breaker = get_breaker()
     breaker_status = await breaker.status()
     layer_verdicts["breaker"] = breaker_status.state
 
