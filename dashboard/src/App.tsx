@@ -6,6 +6,7 @@ import { CostCounter } from './components/CostCounter';
 import { PaymentTable } from './components/PaymentTable';
 import { AuditLog } from './components/AuditLog';
 import { CircuitBreakerPanel } from './components/CircuitBreakerPanel';
+import { PaymentPrediction } from './components/PaymentPrediction';
 import { Shield, Activity } from 'lucide-react';
 
 function App() {
@@ -98,6 +99,7 @@ function App() {
 
       {/* ── Page content ── */}
       <div className="container">
+        <PaymentPrediction />
         {/* Stats + Circuit Breaker row */}
         <section className="stats-row animate-slide-up" style={{ animationDelay: '60ms' }}>
           <div style={{ flex: '1 1 0' }}>

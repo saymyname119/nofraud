@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.api import webhooks, dashboard
+from app.api import dashboard, predictions, webhooks
 from app.database import init_db
 from app.config import get_model_cfg, get_settings, get_verify_threshold_ratio
 from app.scoring.model import init_model
@@ -56,6 +56,7 @@ def create_app() -> FastAPI:
 
     app.include_router(webhooks.router, prefix="/api/v1/webhooks", tags=["Webhooks"])
     app.include_router(dashboard.router, prefix="/api/v1/dashboard", tags=["Dashboard"])
+    app.include_router(predictions.router, prefix="/api/v1/predictions", tags=["Predictions"])
 
     dashboard_dist = ROOT / "dashboard" / "dist"
     if (dashboard_dist / "index.html").is_file():

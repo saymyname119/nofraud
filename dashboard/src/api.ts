@@ -39,6 +39,37 @@ export interface BreakerStatus {
 
 const API_BASE = '/api/v1/dashboard';
 
+export interface PredictionInput {
+  amount_inr: string;
+  method: string;
+  card_network?: string;
+  card_type?: string;
+  email_domain?: string;
+  device?: string;
+}
+
+export interface PredictionResult {
+  p_fraud: number;
+  reasons: string[];
+  model_version: string;
+  suggested_action: 'CAPTURE' | 'VERIFY' | 'HOLD';
+}
+
+export async function predictPayment(input: PredictionInput): Promise<PredictionResult> {
+  const response = await fetch('/api/v1/predictions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (response.status === 422) {
+    throw new Error('Check the amount and use an email domain such as example.com.');
+  }
+  if (!response.ok) {
+    throw new Error('The model could not score this payment. Try again.');
+  }
+  return response.json();
+}
+
 export async function fetchPayments(signal?: AbortSignal): Promise<PaymentDecision[]> {
   const res = await fetch(`${API_BASE}/payments`, { signal });
   if (!res.ok) throw new Error('Failed to fetch payments');

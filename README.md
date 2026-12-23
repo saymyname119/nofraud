@@ -96,6 +96,8 @@ Set `RAZORPAY_WEBHOOK_SECRET` in the environment or `.env` to match the server. 
 
 Watch the dashboard at `http://localhost:8000` with Docker or `http://localhost:5173` with Vite.
 
+Open **Try a payment** in the dashboard to enter an amount and payment method, along with optional card, device, and email-domain details. The preview shows the model's estimated fraud probability, reason codes, and suggested action. It runs in memory with the current time and an empty payment history.
+
 ---
 
 ## ⚙️ Configuration
