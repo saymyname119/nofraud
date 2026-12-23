@@ -122,6 +122,31 @@
 .prediction-submit:focus-visible,
 .prediction-fields :focus-visible { outline: 2px solid var(--status-info); outline-offset: 2px; }
 
+.prediction-history-toggle { margin-bottom: var(--sp-3); }
+
+.prediction-history-editor {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-3);
+  margin: 0 0 var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--ant-border-mid);
+  border-radius: var(--radius-sm);
+}
+
+.prediction-history-editor legend { padding: 0 var(--sp-1); }
+
+.prediction-history-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  align-items: end;
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .prediction-history-row { grid-template-columns: minmax(0, 1fr); }
+  .prediction-history-row button { justify-self: start; }
+}
+
 .prediction-result {
   display: grid;
   gap: var(--sp-2);

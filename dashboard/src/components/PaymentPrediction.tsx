@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { comparePaymentHistories, predictPayment } from '../api';
+import { compareCustomPaymentHistory, comparePaymentHistories, predictPayment } from '../api';
 import type { HistoryPrediction, PredictionResult } from '../api';
 
 const reasonLabels: Record<string, string> = {
@@ -14,6 +14,7 @@ const reasonLabels: Record<string, string> = {
 };
 
 const actionStyles = { CAPTURE: 'success', VERIFY: 'info', HOLD: 'warning' };
+const MAX_HISTORY_PAYMENTS = 50;
 
 function optionalValue(fields: FormData, name: string) {
   return String(fields.get(name) ?? '').trim() || undefined;
@@ -46,21 +47,30 @@ function PredictionDetails({ prediction }: { prediction: PredictionResult }) {
 
 type Preview =
   | { mode: 'single'; prediction: PredictionResult }
-  | { mode: 'compare'; histories: HistoryPrediction[] };
+  | { mode: 'compare' | 'custom'; histories: HistoryPrediction[] };
 
 export function PaymentPrediction() {
   const [method, setMethod] = useState('card');
   const [result, setResult] = useState<Preview | null>(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<Preview['mode'] | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRows, setHistoryRows] = useState([0]);
+  const nextHistoryRow = useRef(1);
+  const showCustomHistory = method === 'card' && historyOpen;
+
+  function clearResult() {
+    setResult(null);
+    setError('');
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    const compare = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'compare';
-    setPending(compare ? 'compare' : 'single');
-    setResult(null);
-    setError('');
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const mode = showCustomHistory ? 'custom' : submitter?.getAttribute('value') === 'compare' ? 'compare' : 'single';
+    setPending(mode);
+    clearResult();
     try {
       const payment = {
         amount_inr: String(fields.get('amount_inr')),
@@ -70,7 +80,13 @@ export function PaymentPrediction() {
         email_domain: optionalValue(fields, 'email_domain'),
         device: optionalValue(fields, 'device'),
       };
-      if (compare) {
+      if (mode === 'custom') {
+        const history = historyRows.map((row) => ({
+          amount_inr: String(fields.get(`history_amount_${row}`)),
+          paid_at: new Date(String(fields.get(`history_time_${row}`))).toISOString(),
+        }));
+        setResult({ mode, histories: await compareCustomPaymentHistory(payment, history) });
+      } else if (mode === 'compare') {
         setResult({ mode: 'compare', histories: await comparePaymentHistories(payment) });
       } else {
         setResult({ mode: 'single', prediction: await predictPayment(payment) });
@@ -94,13 +110,10 @@ export function PaymentPrediction() {
       <div className="prediction-content">
         <p id="prediction-help">
           {method === 'card'
-            ? 'Compare the same card payment across three sample histories. Recent card activity can change the fraud score.'
-            : 'Sample history can affect the suggested action for this method. Select Card to see how history affects the fraud score.'}
+            ? 'See how recent card activity affects the score for the same payment.'
+            : 'Sample history can affect the suggested action for this method. Select Card to compare scores with your own history.'}
         </p>
-        <form onSubmit={submit} aria-describedby="prediction-help" onChange={() => {
-          setResult(null);
-          setError('');
-        }}>
+        <form onSubmit={submit} aria-describedby="prediction-help" onChange={clearResult}>
           <fieldset className="prediction-fields" disabled={pending !== null}>
             <label>
               Amount (₹)
@@ -157,14 +170,78 @@ export function PaymentPrediction() {
               </select>
             </label>
           </fieldset>
+          {method === 'card' && (
+            <button
+              className="prediction-submit prediction-submit-secondary prediction-history-toggle"
+              type="button" aria-expanded={showCustomHistory} aria-controls="prediction-custom-history"
+              disabled={pending !== null} onClick={() => {
+                setHistoryOpen(!historyOpen);
+                clearResult();
+              }}
+            >
+              {showCustomHistory ? 'Back to sample options' : 'Use my own history'}
+            </button>
+          )}
+          <div id="prediction-custom-history" hidden={!showCustomHistory}>
+            <fieldset className="prediction-history-editor" disabled={!showCustomHistory || pending !== null}
+              aria-describedby="prediction-history-help">
+              <legend className="font-semibold">Previous payments</legend>
+              <p id="prediction-history-help" className="text-muted text-sm">
+                Enter payments on the same card in your local time. The score uses the last 24 hours.
+              </p>
+              {historyRows.map((row, index) => (
+                <div key={row} className="prediction-fields prediction-history-row">
+                  <label>
+                    Amount (₹)
+                    <input name={`history_amount_${row}`} type="number" inputMode="decimal"
+                      aria-label={`Previous payment ${index + 1} amount (₹)`}
+                      step="0.01" min="0.01" max="9999999999.99" required />
+                  </label>
+                  <label>
+                    Date and time
+                    <input name={`history_time_${row}`} type="datetime-local"
+                      aria-label={`Previous payment ${index + 1} date and time`} required />
+                  </label>
+                  {historyRows.length > 1 && (
+                    <button className="prediction-submit prediction-submit-secondary" type="button"
+                      aria-label={`Remove previous payment ${index + 1}`}
+                      onClick={() => {
+                        setHistoryRows(historyRows.filter((id) => id !== row));
+                        clearResult();
+                      }}>
+                      Remove
+                    </button>
+                  )}
+                </div>
+              ))}
+              <div>
+                <button className="prediction-submit prediction-submit-secondary" type="button"
+                  disabled={historyRows.length >= MAX_HISTORY_PAYMENTS}
+                  onClick={() => {
+                    setHistoryRows([...historyRows, nextHistoryRow.current++]);
+                    clearResult();
+                  }}>
+                  Add previous payment
+                </button>
+              </div>
+            </fieldset>
+          </div>
           <div className="prediction-actions">
-            <button className="prediction-submit" type="submit" disabled={pending !== null}>
-              {pending === 'single' ? 'Scoring payment…' : 'Check prediction'}
-            </button>
-            <button className="prediction-submit prediction-submit-secondary" type="submit"
-              value="compare" disabled={pending !== null}>
-              {pending === 'compare' ? 'Comparing…' : 'Compare sample histories'}
-            </button>
+            {showCustomHistory ? (
+              <button className="prediction-submit" type="submit" disabled={pending !== null}>
+                {pending === 'custom' ? 'Comparing…' : 'Compare with my history'}
+              </button>
+            ) : (
+              <>
+                <button className="prediction-submit" type="submit" disabled={pending !== null}>
+                  {pending === 'single' ? 'Scoring payment…' : 'Check prediction'}
+                </button>
+                <button className="prediction-submit prediction-submit-secondary" type="submit"
+                  value="compare" disabled={pending !== null}>
+                  {pending === 'compare' ? 'Comparing…' : 'Compare sample histories'}
+                </button>
+              </>
+            )}
           </div>
         </form>
         {error && <p className="prediction-error" role="alert">{error}</p>}
@@ -175,9 +252,11 @@ export function PaymentPrediction() {
               <p className="text-xs text-muted">Model {result.prediction.model_version}</p>
             </div>
           )}
-          {result?.mode === 'compare' && (
+          {result && result.mode !== 'single' && (
             <div className="prediction-result">
-              <h2 className="text-lg font-semibold">Sample history comparison</h2>
+              <h2 className="text-lg font-semibold">
+                {result.mode === 'custom' ? 'Your history comparison' : 'Sample history comparison'}
+              </h2>
               <div className="prediction-comparison">
                 {result.histories.map((history) => (
                   <article className="prediction-history" key={history.name}>

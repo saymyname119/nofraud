@@ -5,8 +5,8 @@ from decimal import Decimal
 from statistics import fmean
 from typing import Annotated, Literal, NamedTuple
 
-from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, HTTPException
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.decision.cost import Action, apply_velocity_review, select_action
 from app.scoring.history import HISTORY_5MIN, HISTORY_1HR, HISTORY_24HR, HISTORY_WINDOWS, card_history_features
@@ -15,36 +15,38 @@ from app.scoring.reason_codes import ReasonCode
 
 router = APIRouter()
 MINUTES_PER_DAY = 24 * 60
+MAX_HISTORY_PAYMENTS = 50
+PaymentAmount = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
 
 
-class SamplePayment(NamedTuple):
-    amount_inr: int
+class PriorPayment(NamedTuple):
+    amount_inr: float
     minutes_ago: float
 
 
-SAMPLE_HISTORIES: tuple[tuple[str, tuple[SamplePayment, ...]], ...] = (
+SAMPLE_HISTORIES: tuple[tuple[str, tuple[PriorPayment, ...]], ...] = (
     ("No history", ()),
     ("Steady customer", (
-        SamplePayment(620, 8 * 60),
-        SamplePayment(485, 5 * MINUTES_PER_DAY),
-        SamplePayment(780, 7 * MINUTES_PER_DAY),
-        SamplePayment(550, 14 * MINUTES_PER_DAY),
+        PriorPayment(620, 8 * 60),
+        PriorPayment(485, 5 * MINUTES_PER_DAY),
+        PriorPayment(780, 7 * MINUTES_PER_DAY),
+        PriorPayment(550, 14 * MINUTES_PER_DAY),
     )),
     ("Recent payment burst", (
-        SamplePayment(420, 0.4),
-        SamplePayment(500, 0.95),
-        SamplePayment(475, 1.4),
-        SamplePayment(580, 2.05),
-        SamplePayment(540, 3.1),
-        SamplePayment(460, 4.25),
+        PriorPayment(420, 0.4),
+        PriorPayment(500, 0.95),
+        PriorPayment(475, 1.4),
+        PriorPayment(580, 2.05),
+        PriorPayment(540, 3.1),
+        PriorPayment(460, 4.25),
     )),
 )
 
 
 def _history_velocity(
-    payments: tuple[SamplePayment, ...], amount_inr: float, is_card: bool
+    payments: tuple[PriorPayment, ...], amount_inr: float, is_card: bool
 ) -> tuple[dict[str, float], float | None]:
-    """Compute velocity for one synthetic customer using a single card for card payments."""
+    """Compute preview features for prior payments by the same customer and card."""
     if not payments:
         return {}, None
 
@@ -87,7 +89,7 @@ def _history_velocity(
 class PredictionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    amount_inr: Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
+    amount_inr: PaymentAmount
     method: Literal["card", "upi", "netbanking", "wallet", "emi"]
     card_network: Literal["visa", "mastercard", "american express", "discover"] | None = None
     card_type: Literal["debit", "credit", "charge card"] | None = None
@@ -99,6 +101,24 @@ class PredictionInput(BaseModel):
         ),
     ] | None = None
     device: Literal["Windows", "Macintosh", "Linux", "Android", "iOS", "iPad"] | None = None
+
+
+class CardPredictionInput(PredictionInput):
+    method: Literal["card"]
+
+
+class HistoryPaymentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount_inr: PaymentAmount
+    paid_at: AwareDatetime
+
+
+class CustomHistoryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    payment: CardPredictionInput
+    history: Annotated[list[HistoryPaymentInput], Field(min_length=1, max_length=MAX_HISTORY_PAYMENTS)]
 
 
 class PredictionResult(BaseModel):
@@ -148,13 +168,14 @@ async def predict_payment(details: PredictionInput) -> PredictionResult:
     return await _predict(details, {}, datetime.now(timezone.utc))
 
 
-@router.post("/compare", response_model=list[HistoryPrediction])
-async def compare_histories(details: PredictionInput) -> list[HistoryPrediction]:
-    """Score the same payment at one instant against fixed synthetic histories."""
-    scored_at = datetime.now(timezone.utc)
+async def _compare_histories(
+    details: PredictionInput,
+    histories: tuple[tuple[str, tuple[PriorPayment, ...]], ...],
+    scored_at: datetime,
+) -> list[HistoryPrediction]:
     amount = float(details.amount_inr)
     comparisons = []
-    for name, payments in SAMPLE_HISTORIES:
+    for name, payments in histories:
         velocity, average = _history_velocity(payments, amount, details.method == "card")
         comparisons.append(HistoryPrediction(
             name=name,
@@ -164,3 +185,24 @@ async def compare_histories(details: PredictionInput) -> list[HistoryPrediction]
             prediction=await _predict(details, velocity, scored_at),
         ))
     return comparisons
+
+
+@router.post("/compare", response_model=list[HistoryPrediction])
+async def compare_histories(details: PredictionInput) -> list[HistoryPrediction]:
+    """Score the same payment at one instant against fixed synthetic histories."""
+    return await _compare_histories(details, SAMPLE_HISTORIES, datetime.now(timezone.utc))
+
+
+@router.post("/compare/custom", response_model=list[HistoryPrediction])
+async def compare_custom_history(details: CustomHistoryInput) -> list[HistoryPrediction]:
+    """Score one card payment with and without user-entered prior payments."""
+    scored_at = datetime.now(timezone.utc)
+    payments = []
+    for index, entry in enumerate(details.history, start=1):
+        seconds_ago = (scored_at - entry.paid_at).total_seconds()
+        if seconds_ago <= 0:
+            raise HTTPException(status_code=422, detail=f"Previous payment {index} must be dated before now.")
+        payments.append(PriorPayment(float(entry.amount_inr), seconds_ago / 60))
+
+    histories = (("Without history", ()), ("With your history", tuple(payments)))
+    return await _compare_histories(details.payment, histories, scored_at)

@@ -118,7 +118,7 @@ Key tunables live in [`config.yaml`](config.yaml):
 
 The default model uses counts over the previous 5 minutes, 1 hour, and 24 hours, plus the current amount relative to the previous 24-hour mean. For card authorizations, the server links earlier records by Razorpay card ID and currency. History starts accumulating as authorizations arrive with a card ID. The review policy separately uses a five-minute window of prior customer payments. See [evaluation results](RESULTS.md) for the training data and held-out metrics.
 
-In **Try a payment**, select **Card** and **Compare sample histories** to score the same payment with three example histories. Other payment methods currently use the model's no-card-history defaults.
+In **Try a payment**, select **Card** and **Use my own history** to compare the same payment with and without up to 50 earlier payments. Enter an amount and local date and time for each payment on the same card. The preview does not save the entered payments or call Razorpay. **Compare sample histories** is also available. Other payment methods currently use the model's no-card-history defaults.
 
 ---
 

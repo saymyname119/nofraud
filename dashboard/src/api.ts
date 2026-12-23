@@ -64,14 +64,24 @@ export interface HistoryPrediction {
   prediction: PredictionResult;
 }
 
-async function requestPrediction<T>(path: string, input: PredictionInput): Promise<T> {
+export interface PriorPaymentInput {
+  amount_inr: string;
+  paid_at: string;
+}
+
+async function requestPrediction<T>(
+  path: string,
+  input: PredictionInput | { payment: PredictionInput; history: PriorPaymentInput[] },
+  validationMessage = 'Check the amount and use an email domain such as example.com.',
+): Promise<T> {
   const response = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
   if (response.status === 422) {
-    throw new Error('Check the amount and use an email domain such as example.com.');
+    const result: { detail?: unknown } | null = await response.json().catch(() => null);
+    throw new Error(typeof result?.detail === 'string' ? result.detail : validationMessage);
   }
   if (!response.ok) {
     throw new Error('The model could not score this payment. Try again.');
@@ -85,6 +95,14 @@ export function predictPayment(input: PredictionInput): Promise<PredictionResult
 
 export function comparePaymentHistories(input: PredictionInput): Promise<HistoryPrediction[]> {
   return requestPrediction('/api/v1/predictions/compare', input);
+}
+
+export function compareCustomPaymentHistory(payment: PredictionInput, history: PriorPaymentInput[]): Promise<HistoryPrediction[]> {
+  return requestPrediction(
+    '/api/v1/predictions/compare/custom',
+    { payment, history },
+    'Check the current payment details and enter an amount and an earlier date and time for each previous payment.',
+  );
 }
 
 export async function fetchPayments(signal?: AbortSignal): Promise<PaymentDecision[]> {

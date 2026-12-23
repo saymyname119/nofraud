@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from app.audit.models import AuditRecord, CardHistoryRecord, DecisionCache, VelocityRecord
 from app.decision.cost import select_action
 from app.scoring.model import get_model
-from app.scoring.history import HISTORY_5MIN, HISTORY_24HR, HISTORY_RATIO
+from app.scoring.history import HISTORY_5MIN, HISTORY_1HR, HISTORY_24HR, HISTORY_RATIO
 from app.scoring.pipeline import score_payment
 
 
@@ -83,6 +83,74 @@ async def test_history_comparison_keeps_payment_fixed(client, db_session, method
     execute.assert_not_called()
     for table in (AuditRecord, CardHistoryRecord, DecisionCache, VelocityRecord):
         assert await db_session.scalar(select(func.count()).select_from(table)) == 0
+
+
+async def test_custom_history_scores_submitted_payments_without_side_effects(client, db_session):
+    instant = datetime(2026, 8, 25, 12, tzinfo=timezone.utc)
+    local = timezone(timedelta(hours=5, minutes=30))
+    amounts = [420.50, 500, 475, 580, 540, 460]
+    history = [
+        {"amount_inr": str(amount), "paid_at": (instant - timedelta(seconds=age)).astimezone(local).isoformat()}
+        for amount, age in zip(amounts, [20, 60, 110, 150, 220, 300], strict=True)
+    ]
+    history.append({"amount_inr": "50000", "paid_at": (instant - timedelta(days=2)).isoformat()})
+    with (
+        patch("app.api.predictions.datetime", wraps=datetime) as clock,
+        patch("app.api.predictions.score_payment", wraps=score_payment) as scorer,
+        patch("app.action.action_handler.execute") as execute,
+    ):
+        clock.now.return_value = instant
+        response = await client.post("/api/v1/predictions/compare/custom", json={
+            "payment": {
+                "amount_inr": "499.25", "method": "card", "device": "Android",
+                "card_network": "visa", "card_type": "debit",
+            },
+            "history": history,
+        })
+
+    assert response.status_code == 200
+    without, with_history = response.json()
+    assert without["name"] == "Without history"
+    assert with_history["name"] == "With your history"
+    assert without["past_payments"] == 0
+    assert with_history["past_payments"] == 7
+    assert with_history["payments_last_five_minutes"] == 6
+    assert without["prediction"]["p_fraud"] != with_history["prediction"]["p_fraud"]
+    baseline, custom = scorer.await_args_list
+    assert baseline.args[0] == custom.args[0]
+    assert baseline.kwargs["scored_at"] == custom.kwargs["scored_at"] == instant
+    assert baseline.args[1] == {}
+    assert all(custom.args[1][column] == 6 for column in (HISTORY_5MIN, HISTORY_1HR, HISTORY_24HR))
+    assert custom.args[1][HISTORY_RATIO] == pytest.approx(499.25 / (sum(amounts) / 6))
+    execute.assert_not_called()
+    for table in (AuditRecord, CardHistoryRecord, DecisionCache, VelocityRecord):
+        assert await db_session.scalar(select(func.count()).select_from(table)) == 0
+
+
+@pytest.mark.parametrize(
+    ("method", "history"),
+    [
+        ("card", []),
+        ("card", [{"amount_inr": "80", "paid_at": "2026-08-25T12:00:00Z"}]),
+        ("card", [{"amount_inr": "80", "paid_at": "2026-08-25T12:01:00Z"}]),
+        ("card", [{"amount_inr": "80", "paid_at": "2026-08-25T11:59:00"}]),
+        ("card", [{"amount_inr": "80.001", "paid_at": "2026-08-25T11:59:00Z"}]),
+        ("card", [{"amount_inr": "80", "paid_at": "2026-08-25T11:59:00Z"}] * 51),
+        ("upi", [{"amount_inr": "80", "paid_at": "2026-08-25T11:59:00Z"}]),
+    ],
+)
+async def test_custom_history_rejects_invalid_rows_before_scoring(client, method, history):
+    with (
+        patch("app.api.predictions.datetime", wraps=datetime) as clock,
+        patch("app.api.predictions.score_payment") as scorer,
+    ):
+        clock.now.return_value = datetime(2026, 8, 25, 12, tzinfo=timezone.utc)
+        response = await client.post("/api/v1/predictions/compare/custom", json={
+            "payment": {"amount_inr": "499", "method": method},
+            "history": history,
+        })
+    assert response.status_code == 422
+    scorer.assert_not_called()
 
 
 @pytest.mark.parametrize(
