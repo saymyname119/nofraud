@@ -8,6 +8,7 @@ Spec §10.1:
 from __future__ import annotations
 
 import logging
+from asyncio import Lock
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -46,6 +47,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         debug=settings.app_env == "development"
     )
+    app.state.demo_lock = Lock()
+    app.state.demo_snapshot = None
 
     app.add_middleware(
         CORSMiddleware,

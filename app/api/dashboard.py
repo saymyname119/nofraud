@@ -10,15 +10,17 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.log import get_all_records
 from app.audit.models import AuditRecord
+from app.config import is_razorpay_mock
 from app.database import get_session
-from app.decision.circuit_breaker import get_breaker
+from app.decision.circuit_breaker import CircuitBreaker, get_breaker
+from app.demo import demo_ledger
 from app.sse import broadcaster
 
 router = APIRouter()
@@ -100,16 +102,46 @@ async def get_stats(session: AsyncSession = Depends(get_session)) -> dict[str, A
     }
 
 
-@router.get("/breaker")
-async def get_breaker_status() -> dict[str, Any]:
-    """Return the current circuit breaker state for the dashboard panel."""
-    breaker = get_breaker()
+async def _breaker_state(breaker: CircuitBreaker) -> dict[str, Any]:
     status = await breaker.status()
     return {
         "state": status.state,
         "hold_rate": round(status.hold_rate, 4),
         "opened_at": status.opened_at,
     }
+
+
+@router.get("/breaker")
+async def get_breaker_status() -> dict[str, Any]:
+    """Return the current circuit breaker state for the dashboard panel."""
+    return await _breaker_state(get_breaker())
+
+
+async def _snapshot(session: AsyncSession, breaker: CircuitBreaker, gateway: str) -> dict[str, Any]:
+    return {
+        **await get_recent_payments(session=session),
+        **await get_audit_log(session=session),
+        "stats": await get_stats(session=session),
+        "breaker": await _breaker_state(breaker),
+        "gateway": gateway,
+    }
+
+
+@router.get("/snapshot")
+async def get_payments_snapshot(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    gateway = "mock" if is_razorpay_mock() else "razorpay"
+    return await _snapshot(session, get_breaker(), gateway)
+
+
+@router.get("/demo")
+async def get_demo_snapshot(request: Request) -> dict[str, Any]:
+    """Cache the example run per server process without using the payment database."""
+    state = request.app.state
+    async with state.demo_lock:
+        if state.demo_snapshot is None:
+            async with demo_ledger() as (session, breaker):
+                state.demo_snapshot = await _snapshot(session, breaker, "simulation")
+        return state.demo_snapshot
 
 
 @router.get("/events")

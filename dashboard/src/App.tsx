@@ -1,48 +1,81 @@
 import { useEffect, useState } from 'react';
 import './App.css';
-import { fetchPayments, fetchAuditLog, fetchStats, useSSE } from './api';
-import type { PaymentDecision, AuditRecord, CostStats } from './api';
+import { fetchDashboard, useSSE } from './api';
+import type { DashboardMode, DashboardSnapshot } from './api';
 import { CostCounter } from './components/CostCounter';
 import { PaymentTable } from './components/PaymentTable';
 import { AuditLog } from './components/AuditLog';
 import { CircuitBreakerPanel } from './components/CircuitBreakerPanel';
 import { PaymentPrediction } from './components/PaymentPrediction';
-import { Shield, Activity } from 'lucide-react';
+import { Shield } from 'lucide-react';
 
-function App() {
-  const [payments, setPayments] = useState<PaymentDecision[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditRecord[]>([]);
-  const [stats, setStats] = useState<CostStats | null>(null);
-  const [isLive, setIsLive] = useState(false);
-
-  const lastEventId = useSSE();
+function DashboardActivity({ mode }: { mode: DashboardMode }) {
+  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [error, setError] = useState(false);
+  const lastEventId = useSSE(mode === 'payments');
 
   useEffect(() => {
     const controller = new AbortController();
-    const { signal } = controller;
-
-    async function loadData() {
-      try {
-        const [pData, aData, sData] = await Promise.all([
-          fetchPayments(signal),
-          fetchAuditLog(signal),
-          fetchStats(signal),
-        ]);
-        if (signal.aborted) return;
-        setPayments(pData);
-        setAuditLogs(aData);
-        setStats(sData);
-        setIsLive(true);
-      } catch (err) {
-        if (signal.aborted) return;
-        console.error('Failed to fetch dashboard data:', err);
-        setIsLive(false);
-      }
-    }
-
-    void loadData();
+    fetchDashboard(mode, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setSnapshot(data);
+        setError(false);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError(true);
+      });
     return () => controller.abort();
-  }, [lastEventId]);
+  }, [mode, lastEventId]);
+
+  if (!snapshot) {
+    return error
+      ? <p className="dashboard-message" role="alert">Could not load payment activity. Try refreshing.</p>
+      : <p className="dashboard-message" role="status">Loading payment activity…</p>;
+  }
+
+  const { gateway, stats, breaker, payments, logs } = snapshot;
+  return (
+    <>
+      <div className="dashboard-mode-note">
+        {gateway === 'simulation' && (
+          <><span className="badge info">Demo data</span> Example payments in an isolated ledger.</>
+        )}
+        {gateway === 'mock' && (
+          <><span className="badge warning">Mock gateway</span> Payment records received by this server.</>
+        )}
+        {gateway === 'razorpay' && (
+          <><span className="badge success">Razorpay gateway</span> Payment records received by this server.</>
+        )}
+      </div>
+      {error && <p className="text-sm text-muted" role="alert">Could not refresh payment activity.</p>}
+      <section className="stats-row">
+        <CostCounter stats={stats} demo={mode === 'demo'} />
+        <CircuitBreakerPanel status={breaker} />
+      </section>
+      <section className="main-grid">
+        <PaymentTable payments={payments} />
+        <AuditLog logs={logs} />
+      </section>
+    </>
+  );
+}
+
+function App() {
+  const [mode, setMode] = useState<DashboardMode>(
+    () => new URLSearchParams(window.location.search).get('mode') === 'demo' ? 'demo' : 'payments',
+  );
+
+  function selectMode(nextMode: DashboardMode) {
+    const url = new URL(window.location.href);
+    if (nextMode === 'demo') {
+      url.searchParams.set('mode', 'demo');
+    } else {
+      url.searchParams.delete('mode');
+    }
+    window.history.replaceState(null, '', url);
+    setMode(nextMode);
+  }
 
   return (
     <>
@@ -55,26 +88,16 @@ function App() {
               <p>Payment risk dashboard</p>
             </div>
           </div>
-          <span className={`badge ${isLive ? 'success' : 'danger'}`} role="status">
-            {isLive && <Activity size={12} aria-hidden />}
-            {isLive ? 'LIVE' : 'OFFLINE'}
-          </span>
+          <div className="dashboard-mode-switch" role="group" aria-label="Dashboard view">
+            <button type="button" aria-pressed={mode === 'payments'} onClick={() => selectMode('payments')}>Payments</button>
+            <button type="button" aria-pressed={mode === 'demo'} onClick={() => selectMode('demo')}>Demo</button>
+          </div>
         </div>
       </header>
 
       <main className="container">
         <PaymentPrediction />
-        {/* Stats + Circuit Breaker row */}
-        <section className="stats-row animate-slide-up" style={{ animationDelay: '60ms' }}>
-          <CostCounter stats={stats} />
-          <CircuitBreakerPanel refreshKey={lastEventId} />
-        </section>
-
-        {/* Main Grid: Table + Audit Log */}
-        <section className="main-grid animate-slide-up" style={{ animationDelay: '120ms' }}>
-          <PaymentTable payments={payments} />
-          <AuditLog logs={auditLogs} />
-        </section>
+        <DashboardActivity key={mode} mode={mode} />
       </main>
     </>
   );

@@ -84,13 +84,17 @@ Open `http://localhost:5173` in your browser.
 
 ## 🧪 Testing the Live Simulation
 
-You can test the entire pipeline end-to-end (scoring, actions, dashboard events, and audit logs) without a real payment card:
+Select **Demo** in the dashboard header to see five sample payments scored by the bundled model, their suggested actions, and a verified sample audit chain. The demo runs in a temporary in-memory ledger and simulates gateway responses.
+
+Select **Payments** to see the server's saved payment and audit records. New signed authorizations update this view via Server-Sent Events. The banner indicates whether the server uses Razorpay or the mock gateway. Use **Try a payment** in either view to preview a score with sample or custom history.
+
+To test webhook intake and live updates in the **Payments** view, run the seed script against a separate test database with `razorpay.mock_mode: true`:
 
 ```bash
 python scripts/seed_demo.py
 ```
 
-The script submits a ₹499 purchase, a ₹45,000 purchase, and three rapid ₹80,000 purchases. The model, configured thresholds, and recent payment history determine each action.
+The script submits a ₹499 purchase, a ₹45,000 purchase, and three rapid ₹80,000 purchases. These signed webhook events are saved to the database configured for the target server.
 
 Set `RAZORPAY_WEBHOOK_SECRET` in the environment or `.env` to match the server. Use `--secret` to override it. The demo exits with an error if any payment is rejected.
 
