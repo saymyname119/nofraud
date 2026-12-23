@@ -9,24 +9,29 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Depends, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi.staticfiles import StaticFiles
 
-from app.api import webhooks, dashboard
-from app.database import init_db, get_session
-from app.config import get_settings
+from app.api import dashboard, predictions, webhooks
+from app.database import init_db
+from app.config import get_model_cfg, get_settings, get_velocity_review_limit, get_verify_threshold_ratio
 from app.scoring.model import init_model
 
 logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting AegisPay API...")
-    init_model("ml/artifact/model.pkl", "ml/artifact/version.json")
+    get_verify_threshold_ratio()
+    get_velocity_review_limit()
+    model = get_model_cfg()
+    init_model(ROOT / model["artifact_path"], ROOT / model["version_path"])
     await init_db()
     yield
     # Shutdown
@@ -52,6 +57,12 @@ def create_app() -> FastAPI:
 
     app.include_router(webhooks.router, prefix="/api/v1/webhooks", tags=["Webhooks"])
     app.include_router(dashboard.router, prefix="/api/v1/dashboard", tags=["Dashboard"])
+    app.include_router(predictions.router, prefix="/api/v1/predictions", tags=["Predictions"])
+
+    dashboard_dist = ROOT / "dashboard" / "dist"
+    if (dashboard_dist / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=dashboard_dist, html=True), name="dashboard")
+
     return app
 
 app = create_app()

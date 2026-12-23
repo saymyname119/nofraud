@@ -23,7 +23,7 @@ from typing import Any
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.audit.models import DecisionCache
+from app.audit.models import AuditRecord, DecisionCache
 from app.config import get_idempotency_cfg
 
 logger = logging.getLogger(__name__)
@@ -88,6 +88,17 @@ async def store_decision(
     session.add(entry)
     await session.flush()
     return entry
+
+
+async def find_recorded_payment(session: AsyncSession, payment_id: str) -> str | None:
+    """Find an existing decision even after the short-lived cache expires."""
+    result = await session.execute(
+        select(AuditRecord.tx_id)
+        .where(AuditRecord.payment_id == payment_id, AuditRecord.record_type == "DECIDED")
+        .order_by(AuditRecord.id.asc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
 
 
 async def purge_expired(session: AsyncSession) -> int:

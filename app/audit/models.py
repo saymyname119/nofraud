@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import (
-    Column, DateTime, Float, Integer, String, Text, Boolean,
+    BigInteger, Column, DateTime, Float, Index, Integer, String, Text, Boolean,
     event, exc as sqlalchemy_exc,
 )
 from sqlalchemy.orm import DeclarativeBase, Session
@@ -97,6 +97,19 @@ class VelocityRecord(Base):
     amount = Column(Float, nullable=False)
     timestamp = Column(DateTime, nullable=False, default=datetime.utcnow)
     tx_id = Column(String(64), nullable=False)
+
+
+class CardHistoryRecord(Base):
+    """Earlier payments linked by an opaque gateway card ID and currency."""
+
+    __tablename__ = "card_history"
+    __table_args__ = (Index("ix_card_history_sequence", "card_id", "currency", "occurred_at"),)
+
+    tx_id = Column(String(64), primary_key=True)
+    card_id = Column(String(128), nullable=False)
+    currency = Column(String(3), nullable=False)
+    occurred_at = Column(BigInteger, nullable=False)
+    amount_minor = Column(BigInteger, nullable=False)
 
 
 # ── Append-only enforcement ───────────────────────────────────────────────────

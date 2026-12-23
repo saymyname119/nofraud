@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, func, Integer
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.models import AuditRecord
@@ -191,15 +191,22 @@ async def append_action_result(
         return record
 
 
-async def get_all_records(session: AsyncSession) -> list[dict]:
-    """Return all audit records ordered by id, with computed verification status."""
-    result = await session.execute(
-        select(AuditRecord).order_by(AuditRecord.id.asc())
-    )
-    records = result.scalars().all()
+async def get_all_records(session: AsyncSession, limit: int | None = None) -> list[dict]:
+    """Return audit records in chain order with computed verification status."""
+    prev_hash = get_audit_cfg().get("genesis_sentinel", "0" * 64)
+    if limit is None:
+        result = await session.execute(select(AuditRecord).order_by(AuditRecord.id.asc()))
+        records = result.scalars().all()
+    else:
+        result = await session.execute(
+            select(AuditRecord).order_by(AuditRecord.id.desc()).limit(limit + 1)
+        )
+        recent = result.scalars().all()
+        if len(recent) > limit:
+            prev_hash = recent[-1].record_hash
+        records = reversed(recent[:limit])
 
     output = []
-    prev_hash = get_audit_cfg().get("genesis_sentinel", "0" * 64)
 
     for rec in records:
         # Reconstruct the canonical fields to re-verify the hash
@@ -249,21 +256,3 @@ async def get_all_records(session: AsyncSession) -> list[dict]:
         prev_hash = rec.record_hash
 
     return output
-
-
-async def get_stats(session: AsyncSession) -> dict:
-    """Return summary stats for the dashboard cost counter."""
-    result = await session.execute(
-        select(
-            func.count(AuditRecord.id).label("total"),
-            func.sum(
-                func.cast(AuditRecord.action == "HOLD", Integer) * AuditRecord.amount
-            ).label("fraud_paused"),
-        ).where(AuditRecord.record_type == "DECIDED")
-    )
-    row = result.one_or_none()
-    return {
-        "total_decisions": row.total if row else 0,
-        "fraud_paused_inr": float(row.fraud_paused or 0),
-        "false_declines": 0,   # by design: we never hard-decline
-    }

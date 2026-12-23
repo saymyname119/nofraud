@@ -6,7 +6,7 @@ Spec §9.2 layer order (MUST be preserved):
   2. Blocklist         → HOLD (confirmed-compromised cards/emails)
   3. Allowlist         → CAPTURE (repeat known-good — skips ML entirely)
   4. Circuit breaker   → CAPTURE if OPEN (ML bypassed, but layers 1–2 already ran)
-  5. ML action select  → CAPTURE / VERIFY / HOLD (cost.select_action)
+  5. ML action select and velocity review → CAPTURE / VERIFY / HOLD
   6. Safety governor   → suppresses directive only (shadow_mode)
 
 Every layer's verdict is recorded on the decision record.
@@ -21,7 +21,7 @@ from typing import Any
 
 from app.config import get_compliance_lists, get_config_hash, is_shadow_mode
 from app.decision.circuit_breaker import get_breaker
-from app.decision.cost import select_action
+from app.decision.cost import apply_velocity_review, select_action
 from app.scoring.model import ScoringResult
 from app.scoring.pipeline import score_payment
 from app.scoring.reason_codes import ReasonCode
@@ -169,10 +169,14 @@ async def decide(
     # ── Layer 5: ML action selection ─────────────────────────────────────────
     scoring_result: ScoringResult = await score_payment(payment, velocity)
     p = scoring_result.p
-    action, cost_breakdown = select_action(p, amount)
+    model_action, cost_breakdown = select_action(p, amount)
+    action, velocity_review = apply_velocity_review(model_action, velocity)
 
-    layer_verdicts["ml"] = action
+    layer_verdicts["ml"] = model_action
+    layer_verdicts["velocity_review"] = "VERIFY" if velocity_review else "PASS"
     reasons = [r.value for r in scoring_result.reasons]
+    if velocity_review and ReasonCode.VELOCITY_HIGH.value not in reasons:
+        reasons.append(ReasonCode.VELOCITY_HIGH.value)
 
     logger.info(
         f"[{tx_id}] ML: p={p:.3f} amount=₹{amount:.0f} → {action} "
@@ -191,7 +195,7 @@ async def decide(
         tx_id=tx_id, payment_id=payment_id, amount=amount,
         action=action, escalate=False,
         reasons=reasons,
-        resolving_layer="ml",
+        resolving_layer="velocity_review" if velocity_review else "ml",
         layer_verdicts=layer_verdicts,
         scoring_result=scoring_result, p_fraud=p,
         cost_breakdown=cost_breakdown,

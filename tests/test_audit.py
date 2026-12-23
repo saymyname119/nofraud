@@ -5,11 +5,10 @@ from httpx import AsyncClient
 from unittest.mock import patch
 from app.audit.models import AuditRecord
 from app.audit.log import _compute_record_hash
-from tests.conftest import TestingSessionLocal
 from tests.test_webhooks import sign_payload
 
 @pytest.mark.asyncio
-async def test_audit_hash_chain_integrity(client: AsyncClient):
+async def test_audit_hash_chain_integrity(client: AsyncClient, db_session):
     with patch("app.action.action_handler.capture_payment") as mock_capture:
         mock_capture.return_value = {"status": "captured"}
         # Simulate a few transactions to build the chain
@@ -23,9 +22,8 @@ async def test_audit_hash_chain_integrity(client: AsyncClient):
             response = await client.post("/api/v1/webhooks/razorpay", content=json.dumps(payload).encode(), headers=headers)
             assert response.status_code == 200, response.json()
         
-        async with TestingSessionLocal() as session:
-            result = await session.execute(select(AuditRecord).order_by(AuditRecord.id))
-            records = result.scalars().all()
+        result = await db_session.execute(select(AuditRecord).order_by(AuditRecord.id))
+        records = result.scalars().all()
             
         assert len(records) > 0
         

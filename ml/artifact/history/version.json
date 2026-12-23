@@ -1,0 +1,24 @@
+{
+  "version": "xgb-history-2026.12.23-1404",
+  "trained_at": "2026-12-23T08:34:21.270781Z",
+  "metrics": {
+    "roc_auc": 0.7602698663449472,
+    "pr_auc": 0.11866627053341174,
+    "brier": 0.031906131586360076
+  },
+  "data_source": "ieee_cis_card_address_proxy_history",
+  "blend_alpha": 1.0,
+  "calibrator_type": "isotonic",
+  "feature_columns": [
+    "card4",
+    "card6",
+    "P_emaildomain",
+    "DeviceType",
+    "is_disposable_email",
+    "instrument_payments_5min",
+    "instrument_payments_1hr",
+    "instrument_payments_24hr",
+    "instrument_amount_vs_24hr_mean"
+  ],
+  "artifact_sha256": "3aa7f0e278a4277331ffb6a55c59399105e36817529a1f4a5f3dcbb5652c39a6"
+}

@@ -2,7 +2,8 @@
 app/velocity.py — SQLite-based velocity feature store (MVP).
 
 Computes velocity counts for a given payment by querying the VelocityRecord table.
-Swap REDIS_URL in .env to upgrade to Redis with no code changes in this module.
+The customer review policy uses the velocity store. Model history features
+use earlier transactions with the same gateway card ID and currency.
 
 Features computed (matching FEATURE_COLUMNS in features.py):
   count_tx_5min, count_tx_1hr, count_tx_24hr   — by email
@@ -20,14 +21,57 @@ from typing import Any
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.audit.models import VelocityRecord
+from app.audit.models import CardHistoryRecord, VelocityRecord
+from app.scoring.history import HISTORY_5MIN, HISTORY_1HR, HISTORY_24HR, HISTORY_WINDOWS, card_history_features
 
 logger = logging.getLogger(__name__)
+
+
+def _card_history_key(payment: dict[str, Any], received_at: int) -> tuple[str, str, int] | None:
+    if (payment.get("method") or "").lower() != "card":
+        return None
+    card_id = payment.get("card_id") or (payment.get("card") or {}).get("id")
+    if not isinstance(card_id, str) or not card_id.startswith("card_") or not 5 < len(card_id) <= 128:
+        return None
+    currency = payment.get("currency") or "INR"
+    if not isinstance(currency, str) or len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+        return None
+    created_at = payment.get("created_at")
+    occurred_at = created_at if type(created_at) is int and 0 < created_at <= received_at else received_at
+    return card_id, currency.upper(), occurred_at
+
+
+async def _card_history(
+    session: AsyncSession, payment: dict[str, Any], received_at: int
+) -> dict[str, float]:
+    key = _card_history_key(payment, received_at)
+    if key is None:
+        return {}
+
+    card_id, currency, occurred_at = key
+    timestamp = CardHistoryRecord.occurred_at
+    result = await session.execute(
+        select(
+            func.count().filter(timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_5MIN]),
+            func.count().filter(timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_1HR]),
+            func.count(),
+            func.avg(CardHistoryRecord.amount_minor),
+        ).where(
+            CardHistoryRecord.card_id == card_id,
+            CardHistoryRecord.currency == currency,
+            timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_24HR],
+            timestamp < occurred_at,
+        )
+    )
+    count_5m, count_1h, count_24h, average = result.one()
+    return card_history_features((count_5m, count_1h, count_24h), int(payment["amount"]), average)
 
 
 async def compute_velocity(
     session: AsyncSession,
     payment: dict[str, Any],
+    *,
+    received_at: int | None = None,
 ) -> dict[str, float]:
     """
     Compute velocity features for a payment.
@@ -151,6 +195,8 @@ async def compute_velocity(
         "days_since_last":    float(d_last),
         "days_since_first":   float(d_first),
     }
+    history_time = received_at if received_at is not None else int(now.timestamp())
+    velocity.update(await _card_history(session, payment, history_time))
     return velocity
 
 
@@ -158,6 +204,8 @@ async def record_transaction(
     session: AsyncSession,
     payment: dict[str, Any],
     tx_id: str,
+    *,
+    received_at: int | None = None,
 ) -> None:
     """Store this transaction in the velocity table AFTER scoring."""
     notes = payment.get("notes") or {}
@@ -173,4 +221,12 @@ async def record_transaction(
         tx_id=tx_id,
     )
     session.add(rec)
+    history_time = received_at if received_at is not None else int(datetime.now(timezone.utc).timestamp())
+    key = _card_history_key(payment, history_time)
+    if key is not None:
+        card_id, currency, occurred_at = key
+        session.add(CardHistoryRecord(
+            tx_id=tx_id, card_id=card_id, currency=currency,
+            occurred_at=occurred_at, amount_minor=int(payment["amount"]),
+        ))
     await session.flush()

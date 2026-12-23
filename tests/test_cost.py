@@ -92,6 +92,16 @@ def test_select_action_boundary_just_below_verify():
     assert action == "CAPTURE"
 
 
+def test_verify_threshold_follows_config():
+    with patch("app.config.load_config", return_value={"thresholds": {
+        "amount_buckets": MOCK_THRESHOLDS,
+        "verify_threshold_ratio": 0.8,
+    }}):
+        action, details = select_action(0.21, 1000.0)
+        assert action == "CAPTURE"
+        assert details["verify_threshold"] == pytest.approx(0.24)
+
+
 def test_cost_breakdown_keys():
     """cost_breakdown must always contain the required audit keys."""
     _, breakdown = select_action(p=0.15, amount=5000.0)

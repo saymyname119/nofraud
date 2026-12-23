@@ -27,11 +27,7 @@ export function AuditLog({ logs }: Props) {
       
       <div style={{ padding: '1.5rem', overflowY: 'auto', flex: 1 }} className="flex-col gap-4">
         {logs.map((log, idx) => {
-          // If this is the genesis block (no previous hash or 64 zeroes), or we don't have the previous log in our slice
-          const prevLog = idx > 0 ? logs[idx - 1] : null;
-          
-          // Basic integrity check for the UI (just checks if the chain links correctly)
-          const isBroken = prevLog && log.previous_log_hash !== prevLog.record_hash;
+          const isBroken = !log.hash_valid;
 
           return (
             <div key={log.id} className="flex-col animate-slide-up" style={{ animationDelay: `${idx * 30}ms` }}>
@@ -45,7 +41,7 @@ export function AuditLog({ logs }: Props) {
               {/* The Block */}
               <div 
                 style={{ 
-                  background: 'rgba(0,0,0,0.2)', 
+                  background: 'var(--ant-background)',
                   border: `1px solid ${isBroken ? 'rgba(239, 68, 68, 0.5)' : 'var(--panel-border)'}`,
                   borderRadius: 'var(--radius-sm)',
                   padding: '1rem',
@@ -53,8 +49,8 @@ export function AuditLog({ logs }: Props) {
                 }}
               >
                 {isBroken && (
-                  <div style={{ position: 'absolute', top: '-10px', right: '-10px', background: 'var(--status-danger)', borderRadius: '50%', padding: '4px' }}>
-                    <Hash size={12} color="white" />
+                  <div title="Audit record failed verification" style={{ position: 'absolute', top: '-10px', right: '-10px', background: 'var(--status-danger)', borderRadius: '50%', padding: '4px' }}>
+                    <Hash size={12} color="white" aria-label="Audit record failed verification" />
                   </div>
                 )}
                 

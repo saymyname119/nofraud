@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select, func, desc
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit.log import get_all_records
 from app.audit.models import AuditRecord
 from app.database import get_session
 from app.decision.circuit_breaker import get_breaker
@@ -25,7 +26,7 @@ router = APIRouter()
 
 @router.get("/payments")
 async def get_recent_payments(
-    limit: int = 50,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 50,
     session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
     """Return the most recent DECIDED records."""
@@ -57,77 +58,44 @@ async def get_recent_payments(
 
 @router.get("/audit")
 async def get_audit_log(
-    limit: int = 100,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
     """Return the most recent audit records to render the hash chain."""
-    stmt = (
-        select(AuditRecord)
-        .order_by(desc(AuditRecord.id))
-        .limit(limit)
-    )
-    result = await session.execute(stmt)
-    # Return ascending order so the chain visualizes naturally top-to-bottom
-    records = reversed(result.scalars().all())
-
-    logs = []
-    for r in records:
-        logs.append({
-            "id": r.id,
-            "record_type": r.record_type,
-            "tx_id": r.tx_id,
-            "timestamp": r.timestamp.isoformat(),
-            "previous_log_hash": r.previous_log_hash,
-            "record_hash": r.record_hash,
-        })
-    return {"logs": logs}
+    records = await get_all_records(session, limit=limit)
+    fields = ("id", "record_type", "tx_id", "timestamp", "previous_log_hash", "record_hash", "hash_valid")
+    return {"logs": [{field: record[field] for field in fields} for record in records]}
 
 
 @router.get("/stats")
 async def get_stats(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
-    """
-    Compute business cost comparison.
-    Cost if we allowed all vs Cost of current actions.
-    (Simple MVP version based on last 24h)
-    """
+    """Summarize recorded decision counts and amounts over the last 24 hours."""
     yesterday = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
     stmt = (
-        select(AuditRecord)
+        select(AuditRecord.action, func.count(), func.coalesce(func.sum(AuditRecord.amount), 0))
         .where(AuditRecord.record_type == "DECIDED")
         .where(AuditRecord.timestamp >= yesterday)
+        .group_by(AuditRecord.action)
     )
     result = await session.execute(stmt)
-    records = result.scalars().all()
-
-    # NOTE: The true cost requires labels (which we don't have for live data).
-    # For the dashboard demo, we estimate "fraud prevented" based on p_fraud.
-    # If p_fraud > 0.5, we assume it was fraud.
-    
     total_volume = 0.0
-    fraud_prevented = 0.0
-    false_positives = 0.0
-    action_breakdown = {"CAPTURE": 0, "VERIFY": 0, "HOLD": 0}
+    held_volume = 0.0
+    total_decisions = 0
+    action_breakdown = {"CAPTURE": 0, "VERIFY": 0, "HOLD": 0, "PASS (shadow)": 0}
 
-    for r in records:
-        amount = r.amount or 0.0
-        total_volume += amount
-        if r.action in action_breakdown:
-            action_breakdown[r.action] += 1
-        
-        is_high_risk = r.p_fraud is not None and r.p_fraud > 0.5
-        
-        if r.action in ("HOLD", "VERIFY"):
-            if is_high_risk:
-                fraud_prevented += amount
-            else:
-                false_positives += 1
+    for action, count, volume in result:
+        total_decisions += count
+        total_volume += volume
+        if action in action_breakdown:
+            action_breakdown[action] = count
+        if action == "HOLD":
+            held_volume = volume
 
     return {
         "period": "24h",
         "total_volume": total_volume,
-        "fraud_prevented": fraud_prevented,
-        "false_positives_count": false_positives,
-        "total_decisions": len(records),
+        "held_volume": held_volume,
+        "total_decisions": total_decisions,
         "action_breakdown": action_breakdown,
     }
 

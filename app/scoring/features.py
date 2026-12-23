@@ -14,16 +14,23 @@ IEEE-CIS → Razorpay field mapping (spec §6.2):
   DeviceInfo       → device fingerprint / user-agent
   C1–C14           → velocity count features (self-computed)
   D1–D15           → time-delta features (time since last tx)
+
+The C and D aliases are retained for the historical benchmark. The default
+model uses shared payment fields and separately defined card-history columns.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
+
+from app.scoring.history import HISTORY_COLUMNS, HISTORY_DEFAULTS
 
 # ── Feature name constants ────────────────────────────────────────────────────
 # These are the ONLY feature names used anywhere. Never reference string literals
@@ -163,13 +170,18 @@ class FeatureVector:
     dow_sin: float = 0.0           # sin(2π × D4 / 7)
     dow_cos: float = 1.0           # cos(2π × D4 / 7)
 
-    def to_array(self) -> list[float]:
-        """Return feature values in FEATURE_COLUMNS order."""
-        return [getattr(self, col) for col in FEATURE_COLUMNS]
+    instrument_payments_5min: float = 0.0
+    instrument_payments_1hr: float = 0.0
+    instrument_payments_24hr: float = 0.0
+    instrument_amount_vs_24hr_mean: float = 1.0
 
-    def to_hash(self) -> str:
+    def to_array(self, columns: Sequence[str] = FEATURE_COLUMNS) -> list[float]:
+        """Return feature values in the requested model order."""
+        return [getattr(self, col) for col in columns]
+
+    def to_hash(self, columns: Sequence[str] = FEATURE_COLUMNS) -> str:
         """SHA-256 of the canonical JSON feature vector (sorted keys)."""
-        d = {col: getattr(self, col) for col in FEATURE_COLUMNS}
+        d = {col: getattr(self, col) for col in columns}
         canonical = json.dumps(d, sort_keys=True, separators=(",", ":"))
         return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -178,12 +190,18 @@ class FeatureVector:
 # These dicts are fitted during training and saved in the model artifact.
 # Here we define the DEFAULT fallback mapping for inference-time unknown values.
 
-PRODUCT_CODES = {"W": 0, "H": 1, "C": 2, "S": 3, "R": 4}
+PRODUCT_CODES = {"w": 0, "h": 1, "c": 2, "s": 3, "r": 4}
 CARD4_CODES = {"visa": 0, "mastercard": 1, "american express": 2, "discover": 3}
 CARD6_CODES = {"debit": 0, "credit": 1, "charge card": 2}
 DEVICE_TYPE_CODES = {"desktop": 0, "mobile": 1, "tablet": 2}
 
 UNKNOWN_CODE = -1  # sentinel for unseen categories
+
+# Raw Kaggle counters remain in the historical benchmark. The history model
+# uses comparable fields and counts built from earlier events.
+SERVING_FEATURE_COLUMNS = [FEAT_CARD4, FEAT_CARD6, FEAT_EMAIL_DOMAIN, FEAT_DEVICE_TYPE, FEAT_IS_DISPOSABLE_EMAIL]
+HISTORY_MODEL_COLUMNS = [*SERVING_FEATURE_COLUMNS, *HISTORY_COLUMNS]
+SUPPORTED_MODEL_COLUMNS = [*FEATURE_COLUMNS, *HISTORY_COLUMNS]
 
 
 def encode_categorical(value: str | None, mapping: dict[str, int]) -> int:
@@ -213,6 +231,12 @@ def build_feature_vector(
     velocity: dict[str, float],
     email_domain_encoder: dict[str, int],
     device_info_encoder: dict[str, int],
+    *,
+    product_encoder: dict[str, int] | None = None,
+    card4_encoder: dict[str, int] | None = None,
+    card6_encoder: dict[str, int] | None = None,
+    device_type_encoder: dict[str, int] | None = None,
+    scored_at: datetime | None = None,
 ) -> FeatureVector:
     """
     Convert a Razorpay payment.authorized webhook payload + velocity counts
@@ -228,8 +252,6 @@ def build_feature_vector(
         email_domain_encoder: domain→int map from training artifact
         device_info_encoder: device_info→int map from training artifact
     """
-    import datetime
-
     notes = payment.get("notes") or {}
     amount_paise = int(payment.get("amount", 0))
     amount = amount_paise / 100.0  # Razorpay amounts are in paise
@@ -237,13 +259,11 @@ def build_feature_vector(
     email = (notes.get("email") or payment.get("email") or "").lower()
     email_domain = extract_email_domain(email) or ""
 
-    method = payment.get("method", "card")
-    bank = (payment.get("bank") or "").lower()
-    wallet = (payment.get("wallet") or "").lower()
+    method = (payment.get("method") or "card").strip().lower()
 
     # Map Razorpay method to ProductCD proxy
-    product_map = {"card": "W", "netbanking": "H", "upi": "C", "wallet": "S", "emi": "R"}
-    product_str = product_map.get(method, "W")
+    product_map = {"card": "w", "netbanking": "h", "upi": "c", "wallet": "s", "emi": "r"}
+    product_str = product_map.get(method)
 
     card = payment.get("card") or {}
     card_network = (card.get("network") or "").lower()
@@ -252,33 +272,33 @@ def build_feature_vector(
     device_info_raw = notes.get("device_info") or payment.get("user_agent") or ""
 
     # Infer device type from user agent / device_info
-    device_type_str = "desktop"
+    device_type_str = "desktop" if device_info_raw else None
     ua = device_info_raw.lower()
-    if any(x in ua for x in ["mobile", "android", "iphone", "ios"]):
-        device_type_str = "mobile"
-    elif "tablet" in ua or "ipad" in ua:
+    if "tablet" in ua or "ipad" in ua:
         device_type_str = "tablet"
+    elif any(x in ua for x in ["mobile", "android", "iphone", "ios"]):
+        device_type_str = "mobile"
 
     # Time features
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = scored_at or datetime.now(timezone.utc)
     hour = now.hour
     dow = now.weekday()  # 0=Monday
     is_weekend = 1.0 if dow >= 5 else 0.0
 
     # Email domain encoding
-    email_code = email_domain_encoder.get(email_domain, UNKNOWN_CODE)
-    device_code = device_info_encoder.get(device_info_raw[:50], UNKNOWN_CODE)
+    email_code = encode_categorical(email_domain, email_domain_encoder)
+    device_code = encode_categorical(device_info_raw[:50], device_info_encoder)
 
     import math
     c5 = float(velocity.get("count_card_1hr", 0))
 
     return FeatureVector(
         TransactionAmt=amount,
-        ProductCD=encode_categorical(product_str, PRODUCT_CODES),
-        card4=encode_categorical(card_network, CARD4_CODES),
-        card6=encode_categorical(card_type, CARD6_CODES),
+        ProductCD=encode_categorical(product_str, product_encoder or PRODUCT_CODES),
+        card4=encode_categorical(card_network, card4_encoder or CARD4_CODES),
+        card6=encode_categorical(card_type, card6_encoder or CARD6_CODES),
         P_emaildomain=email_code,
-        DeviceType=encode_categorical(device_type_str, DEVICE_TYPE_CODES),
+        DeviceType=encode_categorical(device_type_str, device_type_encoder or DEVICE_TYPE_CODES),
         DeviceInfo=device_code,
         C1=float(velocity.get("count_tx_5min", 0)),
         C2=float(velocity.get("count_tx_1hr", 0)),
@@ -303,4 +323,5 @@ def build_feature_vector(
         hour_cos=math.cos(2 * math.pi * hour / 24),
         dow_sin=math.sin(2 * math.pi * dow / 7),
         dow_cos=math.cos(2 * math.pi * dow / 7),
+        **{column: float(velocity.get(column, default)) for column, default in HISTORY_DEFAULTS.items()},
     )

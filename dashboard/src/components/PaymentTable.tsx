@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { PaymentDecision } from '../api';
 import { Clock, ShieldAlert, IndianRupee, ChevronDown, ChevronUp } from 'lucide-react';
 import { RiskGauge } from './RiskGauge';
@@ -45,25 +45,25 @@ export function PaymentTable({ payments }: Props) {
         </span>
       </div>
       
-      <div style={{ overflowX: 'auto' }}>
+      <div className="payment-table-container">
         <table className="payment-table">
           <thead>
             <tr style={{ backgroundColor: 'transparent', borderBottom: '1px solid var(--ant-border-mid)', color: 'var(--text-muted)', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              <th style={{ padding: '1rem 1.5rem', width: '2rem' }}></th>
-              <th style={{ padding: '1rem 1.5rem' }}>Time</th>
-              <th style={{ padding: '1rem 1.5rem' }}>Amount</th>
-              <th style={{ padding: '1rem 1.5rem' }}>Action</th>
-              <th className="hide-mobile" style={{ padding: '1rem 1.5rem' }}>Risk (p_fraud)</th>
-              <th className="hide-mobile" style={{ padding: '1rem 1.5rem' }}>Reasons</th>
+              <th className="payment-toggle-cell" scope="col" aria-label="Transaction details" />
+              <th scope="col">Time</th>
+              <th scope="col">Amount</th>
+              <th scope="col">Action</th>
+              <th scope="col" className="hide-mobile">Risk (p_fraud)</th>
+              <th scope="col" className="hide-mobile">Reasons</th>
             </tr>
           </thead>
           <tbody>
             {payments.map((p, idx) => {
               const isExpanded = expandedTxId === p.tx_id;
+              const detailId = `payment-details-${p.id}`;
               return (
-                <>
+                <Fragment key={p.tx_id}>
                   <tr 
-                    key={p.tx_id} 
                     className="animate-slide-up payment-row"
                     style={{ 
                       borderTop: '1px solid var(--panel-border)',
@@ -72,27 +72,33 @@ export function PaymentTable({ payments }: Props) {
                     }}
                     onClick={() => toggleRow(p.tx_id)}
                   >
-                    <td style={{ padding: '1rem 0.75rem 1rem 1.5rem', width: '1.5rem' }}>
-                      {isExpanded
-                        ? <ChevronUp size={16} style={{ color: 'var(--text-muted)', transition: 'transform 0.2s' }} />
-                        : <ChevronDown size={16} style={{ color: 'var(--text-muted)', transition: 'transform 0.2s' }} />
-                      }
+                    <td className="payment-toggle-cell">
+                      <button
+                        type="button"
+                        className="payment-toggle"
+                        aria-label={`Transaction details for ${p.payment_id ?? p.tx_id}`}
+                        aria-expanded={isExpanded}
+                        aria-controls={isExpanded ? detailId : undefined}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleRow(p.tx_id);
+                        }}
+                      >
+                        {isExpanded ? <ChevronUp size={16} aria-hidden /> : <ChevronDown size={16} aria-hidden />}
+                      </button>
                     </td>
-                    <td style={{ padding: '1rem 1.5rem', fontSize: '0.875rem' }}>
+                    <td className="payment-time">
                       {new Date(p.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                     </td>
-                    <td style={{ padding: '1rem 1.5rem', fontSize: '0.875rem', fontWeight: 600 }}>
-                      <div className="flex items-center">
-                        <IndianRupee size={14} />
-                        {p.amount?.toLocaleString('en-IN') ?? '-'}
-                      </div>
+                    <td className="payment-amount">
+                      {p.amount === null ? '—' : `₹${p.amount.toLocaleString('en-IN')}`}
                     </td>
-                    <td style={{ padding: '1rem 1.5rem' }}>
+                    <td>
                       <span className={`badge ${getActionBadgeClass(p.action)}`}>
                         {p.action}
                       </span>
                     </td>
-                    <td className="hide-mobile" style={{ padding: '1rem 1.5rem' }}>
+                    <td className="hide-mobile">
                       {p.p_fraud !== null ? (
                         <div className="flex items-center gap-2">
                           <div 
@@ -108,7 +114,7 @@ export function PaymentTable({ payments }: Props) {
                               style={{
                                 height: '100%',
                                 width: `${p.p_fraud * 100}%`,
-                                background: p.p_fraud > 0.5 ? 'var(--status-danger)' : 'var(--status-success)'
+                                background: 'var(--status-info)'
                               }}
                             />
                           </div>
@@ -118,7 +124,7 @@ export function PaymentTable({ payments }: Props) {
                         <span className="text-xs text-muted">N/A</span>
                       )}
                     </td>
-                    <td className="hide-mobile" style={{ padding: '1rem 1.5rem' }}>
+                    <td className="hide-mobile">
                       <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
                         {p.reasons.map((r) => (
                           <span key={r} className="badge neutral flex items-center gap-1" style={{ fontSize: '0.65rem' }}>
@@ -133,9 +139,9 @@ export function PaymentTable({ payments }: Props) {
 
                   {/* Expanded detail row */}
                   {isExpanded && (
-                    <tr key={`${p.tx_id}-detail`}>
-                      <td colSpan={6} style={{ padding: 0 }}>
-                        <div className="expanded-detail animate-scale-in">
+                    <tr>
+                      <td colSpan={6}>
+                        <div id={detailId} className="expanded-detail animate-scale-in">
                           <div className="expanded-detail-grid">
                             {/* Risk Gauge */}
                             <div className="expanded-detail-section">
@@ -143,11 +149,11 @@ export function PaymentTable({ payments }: Props) {
                                 Risk Score
                               </div>
                               <div className="flex justify-center">
-                                <RiskGauge
-                                  value={p.p_fraud ?? 0}
-                                  size={140}
-                                  label="p(fraud)"
-                                />
+                                {p.p_fraud === null ? (
+                                  <span className="text-muted text-sm">Unavailable</span>
+                                ) : (
+                                  <RiskGauge value={p.p_fraud} size={140} label="p(fraud)" />
+                                )}
                               </div>
                             </div>
 
@@ -168,26 +174,26 @@ export function PaymentTable({ payments }: Props) {
                                 Details
                               </div>
                               <div className="flex-col gap-2 text-xs">
-                                <div className="flex justify-between">
+                                <div className="payment-detail-field">
                                   <span className="text-muted">TX ID</span>
                                   <span className="font-mono text-secondary" title={p.tx_id}>
                                     {p.tx_id}
                                   </span>
                                 </div>
-                                <div className="flex justify-between">
+                                <div className="payment-detail-field">
                                   <span className="text-muted">Payment ID</span>
                                   <span className="font-mono text-secondary">
                                     {p.payment_id ?? '—'}
                                   </span>
                                 </div>
-                                <div className="flex justify-between">
+                                <div className="payment-detail-field">
                                   <span className="text-muted">Amount</span>
                                   <span className="font-semibold flex items-center">
                                     <IndianRupee size={12} />
                                     {p.amount?.toLocaleString('en-IN') ?? '-'}
                                   </span>
                                 </div>
-                                <div className="flex justify-between">
+                                <div className="payment-detail-field">
                                   <span className="text-muted">Shadow Mode</span>
                                   <span className={`badge ${p.shadow_mode ? 'warning' : 'neutral'}`} style={{ fontSize: '0.6rem' }}>
                                     {p.shadow_mode ? 'ON' : 'OFF'}
@@ -210,7 +216,7 @@ export function PaymentTable({ payments }: Props) {
                       </td>
                     </tr>
                   )}
-                </>
+                </Fragment>
               );
             })}
           </tbody>

@@ -10,6 +10,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import NamedTuple
 
+from app.scoring.history import HISTORY_RATIO, HISTORY_WINDOWS
 from app.scoring.features import (
     FEAT_COUNT_TX_5MIN, FEAT_COUNT_TX_1HR, FEAT_COUNT_TX_24HR,
     FEAT_COUNT_CARD_5MIN, FEAT_COUNT_CARD_1HR,
@@ -74,6 +75,8 @@ REASON_DETAILS: dict[ReasonCode, ReasonDetail] = {
 # Maps each feature name to the reason code it triggers when SHAP says it's dominant.
 
 FEATURE_TO_REASON: dict[str, ReasonCode] = {
+    **dict.fromkeys(HISTORY_WINDOWS, ReasonCode.VELOCITY_HIGH),
+    HISTORY_RATIO: ReasonCode.AMOUNT_ANOMALY,
     # Velocity features → VELOCITY_HIGH
     FEAT_COUNT_TX_5MIN: ReasonCode.VELOCITY_HIGH,
     FEAT_COUNT_TX_1HR: ReasonCode.VELOCITY_HIGH,

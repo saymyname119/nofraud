@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
-from app.config import get_amount_thresholds, get_cost_params
+from app.config import get_amount_thresholds, get_cost_params, get_velocity_review_limit, get_verify_threshold_ratio
 
 logger = logging.getLogger(__name__)
 
@@ -80,15 +80,13 @@ def select_action(p: float, amount: float) -> tuple[Action, dict]:
       - p >= high_threshold → HOLD    (risk clearly too high)
       - low <= p < high    → VERIFY   (step-up — let owner self-clear)
 
-    The VERIFY band is the middle third of the [CAPTURE, HOLD] range.
-    This is where the Razorpay Payment Link fits.
+    The configured ratio sets the lower edge of the VERIFY band for each amount bucket.
 
     Returns (action, cost_breakdown) where cost_breakdown is for the audit log.
     """
     hold_threshold = threshold_for_amount(amount)
 
-    # VERIFY band: lower threshold is 60% of the hold threshold
-    verify_threshold = hold_threshold * 0.60
+    verify_threshold = hold_threshold * get_verify_threshold_ratio()
 
     cost_allow = expected_cost_allow(p, amount)
     cost_hold = expected_cost_hold(p, amount)
@@ -115,3 +113,11 @@ def select_action(p: float, amount: float) -> tuple[Action, dict]:
     )
 
     return action, cost_breakdown
+
+
+def apply_velocity_review(action: Action, velocity: dict[str, float]) -> tuple[Action, bool]:
+    """Require verification for a burst before a low-risk payment would be captured."""
+    limit = get_velocity_review_limit()
+    if action == "CAPTURE" and limit is not None and velocity.get("count_tx_5min", 0) >= limit:
+        return "VERIFY", True
+    return action, False

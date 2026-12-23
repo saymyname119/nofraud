@@ -5,7 +5,7 @@
  * Matches the spec §9.2 layer order:
  *   1. Compliance → 2. Blocklist → 3. Allowlist → 4. Breaker → 5. ML → 6. Shadow
  */
-import { Shield, Ban, CheckCircle, Zap, Brain, Eye } from 'lucide-react';
+import { Shield, Ban, CheckCircle, Zap, Brain, Eye, Activity } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 interface Props {
@@ -25,6 +25,7 @@ const LAYERS: LayerConfig[] = [
   { key: 'allowlist',  label: 'Allowlist',       icon: <CheckCircle size={14} /> },
   { key: 'breaker',    label: 'Breaker',         icon: <Zap size={14} /> },
   { key: 'ml',         label: 'ML Scoring',      icon: <Brain size={14} /> },
+  { key: 'velocity_review', label: 'Recent activity', icon: <Activity size={14} /> },
 ];
 
 function getVerdictStyle(verdict: string): { bg: string; color: string; border: string } {

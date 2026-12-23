@@ -1,8 +1,7 @@
 /**
  * RiskGauge.tsx — Pure SVG semicircular gauge for p_fraud (0→1).
  *
- * Color zones: green (0–0.3), amber (0.3–0.6), red (0.6–1.0).
- * No external dependencies.
+ * The gauge displays probability. The decision badge shows the policy action.
  */
 
 interface Props {
@@ -32,19 +31,6 @@ export function RiskGauge({ value, size = 120, label }: Props) {
   const valueAngle = startAngle - clamped * totalAngle;
   const valArc = describeArc(cx, cy, radius, startAngle, valueAngle);
 
-  // Color based on value
-  const color = clamped <= 0.3
-    ? 'var(--status-success)'
-    : clamped <= 0.6
-      ? 'var(--status-warning)'
-      : 'var(--status-danger)';
-
-  const glowColor = clamped <= 0.3
-    ? 'rgba(16, 185, 129, 0.4)'
-    : clamped <= 0.6
-      ? 'rgba(245, 158, 11, 0.4)'
-      : 'rgba(239, 68, 68, 0.4)';
-
   return (
     <div style={{ width: size, height: size * 0.65, position: 'relative' }}>
       <svg
@@ -53,39 +39,23 @@ export function RiskGauge({ value, size = 120, label }: Props) {
         viewBox={`0 0 ${size} ${size * 0.65}`}
         style={{ overflow: 'visible' }}
       >
-        {/* Glow filter */}
-        <defs>
-          <filter id={`glow-${size}`} x="-50%" y="-50%" width="200%" height="200%">
-            <feGaussianBlur stdDeviation="3" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-
         {/* Background arc */}
         <path
           d={bgArc}
           fill="none"
-          stroke="rgba(255,255,255,0.08)"
+          stroke="var(--ant-border-mid)"
           strokeWidth={strokeWidth}
           strokeLinecap="round"
         />
 
         {/* Value arc */}
-        {clamped > 0.001 && (
+        {clamped > 0 && (
           <path
             d={valArc}
             fill="none"
-            stroke={color}
+            stroke="var(--status-info)"
             strokeWidth={strokeWidth}
             strokeLinecap="round"
-            filter={`url(#glow-${size})`}
-            style={{
-              transition: 'stroke 0.4s ease',
-              filter: `drop-shadow(0 0 6px ${glowColor})`,
-            }}
           />
         )}
 

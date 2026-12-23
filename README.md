@@ -1,8 +1,6 @@
 # AegisPay — Autonomous Real-Time Payment Fraud Defense on Razorpay
 
-AegisPay turns Razorpay's `authorize → capture` window into an autonomous, reversible fraud defense checkpoint. It scores every payment in real time (~200 ms) and only captures the funds if safe.
-
-Genuine customers never get falsely declined, and fraud gets held before money ever settles.
+AegisPay scores authorized Razorpay payments and applies a capture, verification, or hold policy within the authorization window.
 
 ---
 
@@ -12,7 +10,7 @@ Genuine customers never get falsely declined, and fraud gets held before money e
 Customer Pays → Razorpay Authorizes (Funds reserved, NOT captured)
                           │
                           ▼ Webhook: payment.authorized
-                    AegisPay Scoring API (~200ms)
+                    AegisPay Scoring API
                           │
         ┌─────────────────┼─────────────────┐
      LOW risk          MEDIUM risk       HIGH risk
@@ -21,7 +19,7 @@ Customer Pays → Razorpay Authorizes (Funds reserved, NOT captured)
 ```
 
 1. **Reversible Hold**: Orders use Razorpay's delayed capture (`payment_capture = 0`). The money is reserved, but not settled.
-2. **Real-time Explainable AI**: Combines an **XGBoost classifier** (trained on IEEE-CIS) with an **Isolation Forest anomaly signal**, calibrated using isotonic regression. Every score includes top human-readable **SHAP reason codes**.
+2. **Explainable scoring**: The model uses card details, email domain, device type, and recent card payment history. Calibrated XGBoost scores include **SHAP reason codes**. A configurable recent-activity rule can require verification independently.
 3. **Amount-Aware Thresholds**: A ₹100 payment needs near-certainty to pause; a ₹50,000 payment faces stricter scrutiny.
 4. **Tamper-Evident Audit Trail**: Every decision is logged into an append-only SHA-256 hash chain.
 5. **Live Merchant Dashboard**: Real-time event streaming (SSE) showing transactions, reason breakdowns, and audit integrity.
@@ -31,8 +29,8 @@ Customer Pays → Razorpay Authorizes (Funds reserved, NOT captured)
 ## 🚀 Quickstart
 
 ### Prerequisites
-- Python 3.10+
-- Node.js 18+ (for frontend dashboard)
+- Python 3.11+
+- Node.js 20.19+ or 22.12+ (for frontend dashboard)
 - Docker (optional, for containerized run)
 
 ### Option 1: Docker (Recommended)
@@ -49,6 +47,8 @@ docker compose up --build
 ```
 - API & Swagger docs: `http://localhost:8000/docs`
 - Live Dashboard: `http://localhost:8000`
+
+Compose stores SQLite data on the `aegispay-data` volume. If upgrading an existing Compose deployment that used `/app/aegispay.db`, stop the old container and back up that database before replacing the container. Restore the backup as `aegispay.db` in the volume.
 
 ---
 
@@ -75,7 +75,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 In a separate terminal:
 ```bash
 cd dashboard
-npm install
+npm ci
 npm run dev
 ```
 Open `http://localhost:5173` in your browser.
@@ -90,12 +90,15 @@ You can test the entire pipeline end-to-end (scoring, actions, dashboard events,
 python scripts/seed_demo.py
 ```
 
-This triggers 3 representative scenarios:
-- **₹499 Normal Payment:** Safe transaction → Auto-captured (`CAPTURE`).
-- **₹45,000 High-Value:** Unusual amount/device pattern → Step-up link generated (`VERIFY`).
-- **3× Rapid ₹80,000 Payments:** Disposable email & velocity burst → Paused (`HOLD`).
+The script submits a ₹499 purchase, a ₹45,000 purchase, and three rapid ₹80,000 purchases. The model, configured thresholds, and recent payment history determine each action.
 
-Watch the dashboard at `http://localhost:5173` update in real time.
+Set `RAZORPAY_WEBHOOK_SECRET` in the environment or `.env` to match the server. Use `--secret` to override it. The demo exits with an error if any payment is rejected.
+
+Watch the dashboard at `http://localhost:8000` with Docker or `http://localhost:5173` with Vite.
+
+Open **Try a payment** in the dashboard to enter an amount and payment method, along with optional card, device, and email-domain details. The preview shows the model's estimated fraud probability, reason codes, and suggested action. It runs in memory with the current time and an empty payment history.
+
+Select **Compare sample histories** to score the same payment at one instant with no history, a steady customer history, and a recent payment burst. The three profiles use synthetic transactions and run in memory.
 
 ---
 
@@ -108,8 +111,14 @@ Key tunables live in [`config.yaml`](config.yaml):
 | `razorpay.mock_mode` | Simulate Razorpay API responses without real keys | `true` |
 | `shadow_mode` | Score and log decisions without executing adverse actions | `false` |
 | `thresholds.amount_buckets` | Amount-tiered risk cutoffs | Configured |
+| `thresholds.verify_threshold_ratio` | Multiplier applied to each HOLD cutoff to determine when VERIFY starts | `0.6` |
 | `circuit_breaker.hold_rate_threshold` | Max hold percentage before fail-open safety trips | `0.05` (5%) |
-| `velocity.max_tx_5min` | Velocity limit for single customer within 5-minute window | `5` |
+| `model.artifact_path`, `model.version_path` | Model and manifest paths, relative to the repository root or absolute | `ml/artifact/history/model.pkl`, `ml/artifact/history/version.json` |
+| `velocity_review.prior_payments_5min` | Prior payments by the same customer that can send a capture decision to verification | `5` |
+
+The default model uses counts over the previous 5 minutes, 1 hour, and 24 hours, plus the current amount relative to the previous 24-hour mean. For card authorizations, the server links earlier records by Razorpay card ID and currency. History starts accumulating as authorizations arrive with a card ID. The review policy separately uses a five-minute window of prior customer payments. See [evaluation results](RESULTS.md) for the training data and held-out metrics.
+
+In **Try a payment**, select **Card** and **Use my own history** to compare the same payment with and without up to 50 earlier payments. Enter an amount and local date and time for each payment on the same card. The preview does not save the entered payments or call Razorpay. **Compare sample histories** is also available. Other payment methods currently use the model's no-card-history defaults.
 
 ---
 
@@ -162,7 +171,7 @@ nofraud/
 ```bash
 pytest tests/
 ```
-All 10 integration and unit tests validate:
+The integration and unit tests cover:
 - Webhook signature security and idempotency replay.
 - Policy and circuit breaker fail-safe behaviors.
 - SHA-256 hash-chain verification and tamper detection.

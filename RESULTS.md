@@ -1,143 +1,52 @@
-# FraudSpike — Benchmark, Model Performance & Execution Results
+# AegisPay model evaluation
 
-This document records the empirical results, ML benchmarks, business-cost evaluation, and test verification obtained on the full **IEEE-CIS Fraud Detection dataset** (590,540 transactions) and the end-to-end FraudSpike system.
+The metrics below were reproduced on the final chronological split of the labeled [IEEE-CIS Fraud Detection training data](https://www.kaggle.com/competitions/ieee-fraud-detection/data), using the categorical encoders stored with each model.
 
----
+| Dataset | Transactions |
+| --- | ---: |
+| Full labeled data | 590,540 |
+| Model training | 413,378 |
+| Calibration | 88,581 |
+| Held-out evaluation | 88,581 |
+| Held-out transactions labeled fraud | 3,083 |
 
-## 1. Executive Summary
+| Model | ROC-AUC | Average precision | Brier score |
+| --- | ---: | ---: | ---: |
+| Historical IEEE-CIS benchmark, xgb+iso-2026.08.25-1558 | 0.846505 | 0.370405 | 0.026033 |
+| Historical full-data retraining run | 0.837674 | 0.339021 | 0.027059 |
+| Shared payment fields baseline, xgb-shared-2026.12.23-1353 | 0.736346 | 0.106266 | 0.032209 |
+| Default card-history model, xgb-history-2026.12.23-1404 | 0.760270 | 0.118666 | 0.031906 |
 
-| Category | Benchmark / Result | Status |
-|---|---|---|
-| **ML Discrimination** | **ROC-AUC: 0.8476**, **PR-AUC: 0.3755** (at 3.5% base fraud rate) | ✅ Passed |
-| **Probability Calibration** | **Brier Score: 0.0251** (Isotonic Regression) | ✅ Calibrated |
-| **Economic Performance** | **+₹6,679 Net Savings** vs. Allow-All baseline on test set | ✅ Profitable |
-| **Policy Invariant** | **0 Hard Declines** (Reversible capture holds only) | ✅ Verified |
-| **Test Suite** | **10 / 10 Tests Passed** (0 failures, 0 warnings) | ✅ 100% Passing |
-| **Dashboard Build** | **Vite + React + TypeScript** clean build in 765ms | ✅ Ready |
+The [historical artifact](ml/artifact/version.json) uses IEEE-CIS anonymized counters and time offsets. Those columns were previously populated with defined live payment counts and time intervals in the app. The two feature sets describe different activity, which caused the sample payment burst to score lower in a controlled comparison. The six prior payments had been passed through correctly. [IEEE-CIS feature description](https://developer.nvidia.com/blog/leveraging-machine-learning-to-detect-fraud-tips-to-developing-a-winning-kaggle-solution/)
 
----
+The [shared payment fields baseline](ml/artifact/serving/version.json) uses card network, card type, email domain, device type, and a disposable-domain indicator. The [card-history model](ml/artifact/history/version.json) adds counts of strictly earlier payments over 5 minutes, 1 hour, and 24 hours, plus the ratio of the current amount to the mean of earlier amounts over 24 hours. Categorical mappings were fitted on the training split. The dashboard shows the model probability and the separate review policy outcome.
 
-## 2. Machine Learning Model Performance
+IEEE-CIS omits verified customer and card identifiers. Training histories group real transactions using anonymized card and address attributes as a proxy. Each row uses earlier timestamps only. No fraud labels are used to build the history features. Of the 88,581 holdout payments, 43,537 had at least one earlier matching payment within 24 hours. Online histories use the gateway card ID and currency, so the linkage differs from the offline proxy.
 
-### 2.1 Dataset & Split
-- **Dataset**: IEEE-CIS Fraud Detection (`data/train_transaction.csv` & `data/train_identity.csv`)
-- **Total Transactions**: 590,540 rows (20,663 fraud, 569,877 genuine — **3.50% base fraud rate**)
-- **Split Strategy**: Chronological time split via `TransactionDT` (avoids data leakage from linked sessions):
-  - **Training Set (70%)**: 413,378 transactions
-  - **Calibration Set (15%)**: 88,581 transactions
-  - **Held-out Test Set (15%)**: 88,581 transactions
+These are offline discrimination and calibration metrics. The dashboard reports recorded hold volume, verification counts, and decision volume. Measuring real payment outcomes requires chargeback or review labels.
 
-### 2.2 Model Architecture
-1. **Supervised Branch**: `XGBClassifier` (with `scale_pos_weight=27.4` for class imbalance handling).
-2. **Unsupervised Anomaly Branch**: `IsolationForest` ($n=100$, fit on numeric amount/velocity features).
-3. **Ensemble Blend**: $0.75 \times \text{XGBoost} + 0.25 \times \text{IsolationForest}$.
-4. **Calibration Layer**: `IsotonicRegression` fit exclusively on the calibration split, ensuring the output $p \in [0, 1]$ represents a true calibrated probability of fraud.
+## Reproduce a training run
 
-### 2.3 Key Metrics
-
-```text
-============================================================
-TEST SET METRICS (88,581 Held-Out Transactions)
-============================================================
-  • ROC-AUC:              0.8476 (84.76%)
-  • PR-AUC:               0.3755 (37.55%)
-  • Calibration Brier:    0.0263
-============================================================
-```
-
----
-
-## 3. Business Cost & Economic Evaluation
-
-FraudSpike selects actions by minimizing total expected business cost rather than optimizing arbitrary accuracy:
-
-$$\text{Expected Cost} = P(\text{fraud}) \times (1 - \text{recovery}) \times \text{Amount} + \text{Friction Cost} + \text{Review Cost}$$
-
-### 3.1 Policy Comparison (Held-out Test Set)
-
-| Policy Strategy | Total Cost on Test Set | Variance vs. Allow-All | Impact |
-|---|---|---|---|
-| **1. Allow-All Baseline** | ₹146,201 | ₹0 | Direct fraud chargeback losses |
-| **2. Fixed Threshold (0.5)** | ₹150,906 | **-₹4,705** | Destroys merchant revenue via excessive false friction |
-| **3. FraudSpike Amount-Aware** | **₹139,522** | **+₹6,679** | **Net cheapest policy** for merchant |
-
-### 3.2 Derived Amount-Aware Thresholds (`config.yaml`)
-
-Thresholds automatically derived by the validation sweep (`ml/evaluate.py`):
-
-| Transaction Bucket | Amount Range | Pause / Verify Threshold | Behavior Rationale |
-|---|---|---|---|
-| **Low Amount** | ₹0 – ₹500 | **0.850** | High threshold: Friction cost exceeds potential fraud loss; almost all transactions clear instantly. |
-| **Medium Amount** | ₹500 – ₹5,000 | **0.190** | Balanced threshold: Step-up verification link dispatched for anomalous profiles. |
-| **High Amount** | > ₹5,000 | **0.080** | Strict threshold: Large amounts face higher scrutiny; holds prevent large merchant losses. |
-
----
-
-## 4. Feature Importance & Explainability (SHAP)
-
-Every decision includes human-readable reason codes mapped from the top contributing features via SHAP TreeExplainer.
-
-### Top Global Feature Drivers (`ml/artifact/global_shap.json`):
-
-```text
-Rank  Feature             Mean |SHAP|  Mapped Reason Code / Customer-Safe Explanation
-───────────────────────────────────────────────────────────────────────────────────────
-1     C5 (Velocity count) 0.5944       VELOCITY_HIGH ("Unusual number of recent transactions")
-2     TransactionAmt      0.3205       AMOUNT_ANOMALY ("Amount unusual for this profile")
-3     D2 (Time-delta)     0.2823       RAPID_REPEAT ("Rapid repeat activity on account")
-4     C1 (Velocity count) 0.2595       VELOCITY_HIGH ("Unusual number of recent transactions")
-5     card6 (Card type)   0.2566       NOVEL_PATTERN ("Doesn't match typical activity")
-6     P_emaildomain       0.2540       NEW_EMAIL_DOMAIN ("New or unusual email domain")
-7     C2 (Velocity count) 0.2444       VELOCITY_HIGH ("Unusual number of recent transactions")
-8     D1 (Account age)    0.2317       RAPID_REPEAT ("Rapid repeat activity on account")
-9     DeviceType          0.1346       NEW_DEVICE ("Payment from unrecognized device")
-10    ProductCD           0.1403       NOVEL_PATTERN ("Doesn't match typical activity")
-```
-
----
-
-## 5. System Test & Verification Suite
-
-All 10 unit and integration tests are passing with 0 warnings:
-
-```text
-tests/test_audit.py::test_audit_hash_chain_integrity PASSED              [ 10%]
-tests/test_dashboard.py::test_dashboard_endpoints PASSED                 [ 20%]
-tests/test_engine.py::test_compliance_gate PASSED                        [ 30%]
-tests/test_engine.py::test_blocklist PASSED                              [ 40%]
-tests/test_engine.py::test_allowlist PASSED                              [ 50%]
-tests/test_engine.py::test_ml_scoring PASSED                             [ 60%]
-tests/test_engine.py::test_circuit_breaker_override PASSED               [ 70%]
-tests/test_webhooks.py::test_missing_signature PASSED                    [ 80%]
-tests/test_webhooks.py::test_invalid_signature PASSED                    [ 90%]
-tests/test_webhooks.py::test_idempotency_caching PASSED                  [100%]
-
-============================= 10 passed in 3.49s ==============================
-```
-
-### Invariants Tested & Enforced:
-1. **Hash Chain Tamper Evidence**: Changing any historic field invalidates downstream hash chain links.
-2. **Deterministic Layer Precedence**: Compliance Gate & Blocklist execute before ML; Allowlist skips ML to capture.
-3. **Circuit Breaker Floor**: When tripped, ML actioning is bypassed, but deterministic compliance and blocklists remain active.
-4. **Signature & Idempotency Security**: Webhook payloads with missing/tampered HMAC SHA-256 signatures are rejected with HTTP 400; duplicate payloads replay cached state without re-scoring.
-
----
-
-## 6. How to Reproduce All Results
+With the Python requirements installed, place the Kaggle training CSVs in a folder. To train the card-history model:
 
 ```powershell
-# 1. Activate Python virtual environment
-.\.venv\Scripts\Activate.ps1
-
-# 2. Train Model on IEEE-CIS data
-python ml/train.py --fast
-
-# 3. Evaluate Expected Costs & Update Thresholds
-python ml/evaluate.py --fast
-
-# 4. Run Pytest Suite
-pytest -v
-
-# 5. Run Live Demo Scenario Simulation
-python scripts/seed_demo.py
+python -m ml.train_history --data-dir 'C:/datasets/ieee-fraud-detection' --output-dir 'ml/artifact/history'
 ```
+
+Run `python -m ml.train_serving --data-dir 'C:/datasets/ieee-fraud-detection'` to reproduce the shared payment fields baseline.
+
+To reproduce the historical benchmark, run the legacy pipeline in a separate working copy:
+
+```powershell
+python ml/train.py --data-dir 'C:/datasets/ieee-fraud-detection'
+```
+
+The command writes a replacement model and metadata to `ml/artifact/`. The full-data run used the default three XGBoost search trials and evaluated the last 15% of dated transactions. Use `--synthetic` only for an explicitly synthetic development run.
+
+To inspect the historical benchmark's simulated policy without updating the YAML configuration:
+
+```powershell
+python ml/evaluate.py --data-dir 'C:/datasets/ieee-fraud-detection' --no-update
+```
+
+The cost sweep models holds and captures with configured friction, review cost, efficacy, and recovery assumptions. It selects and compares cutoff policies on the same data, so its cost difference is an exploratory estimate.

@@ -15,9 +15,10 @@ Spec §6.4:
 Usage:
     python ml/train.py [--fast]      # --fast uses 10% sample for dev speed
     python ml/train.py               # full training run
-    python ml/train.py --synthetic   # generate synthetic data if dataset not present
+    python ml/train.py --synthetic   # explicitly generate a synthetic development dataset
 
-The artifact path is ml/artifact/model.pkl and must match config.yaml model.artifact_path.
+The artifact at ml/artifact/model.pkl is the offline benchmark. Run
+python -m ml.train_serving to train the separately configured serving artifact.
 """
 from __future__ import annotations
 
@@ -177,20 +178,29 @@ def generate_synthetic_data(n_samples: int = 5000, seed: int = 42) -> pd.DataFra
 # ── Data loading ──────────────────────────────────────────────────────
 
 
-def load_data(fast: bool = False, force_synthetic: bool = False) -> pd.DataFrame:
+def load_data(
+    fast: bool = False, force_synthetic: bool = False, data_dir: Path | None = None,
+    *, extra_transaction_columns: tuple[str, ...] = (),
+) -> pd.DataFrame:
     """
     Load IEEE-CIS train_transaction.csv (+ train_identity.csv joined on TransactionID).
-    If dataset file is missing or force_synthetic is True, falls back to synthetic dataset.
+    Synthetic data is only generated when explicitly requested.
     Drop all V* columns (anonymized — would re-introduce the explainability problem).
     Spec §6.2.
     """
-    tx_path = DATASET_DIR / "train_transaction.csv"
-    id_path = DATASET_DIR / "train_identity.csv"
+    dataset_dir = data_dir if data_dir is not None else DATASET_DIR
+    tx_path = dataset_dir / "train_transaction.csv"
+    id_path = dataset_dir / "train_identity.csv"
 
-    if force_synthetic or not tx_path.exists():
-        logger.info(f"Kaggle dataset not found at {tx_path}. Using synthetic transaction data generator.")
+    if force_synthetic:
         n_rows = 2000 if fast else 6000
         return generate_synthetic_data(n_samples=n_rows)
+
+    if not tx_path.is_file():
+        raise FileNotFoundError(
+            f"Missing {tx_path}. Set --data-dir to the IEEE-CIS CSV folder "
+            "or explicitly request --synthetic for a development run."
+        )
 
     logger.info("Loading IEEE-CIS dataset...")
 
@@ -205,7 +215,8 @@ def load_data(fast: bool = False, force_synthetic: bool = False) -> pd.DataFrame
     ]
 
     logger.info(f"Reading {tx_path.name} (this may take ~30s)...")
-    tx = pd.read_csv(tx_path, usecols=lambda c: c in tx_cols or c == "TransactionID")
+    included = set(tx_cols).union(extra_transaction_columns)
+    tx = pd.read_csv(tx_path, usecols=included.__contains__)
 
     # Join identity for device info
     id_cols = ["TransactionID", "DeviceType", "DeviceInfo"]
@@ -224,14 +235,8 @@ def load_data(fast: bool = False, force_synthetic: bool = False) -> pd.DataFrame
     logger.info(f"Loaded {len(df):,} rows, {df['isFraud'].mean()*100:.2f}% fraud")
 
     if fast:
-        # 10% stratified sample for dev speed — preserves class ratio
-        fraud = df[df["isFraud"] == 1]
-        legit_all = df[df["isFraud"] == 0]
-        # Keep same fraud ratio, sample ~10% total
-        n_legit = min(len(legit_all), int(len(fraud) * 28.57))
-        legit = legit_all.sample(n=n_legit, random_state=42)
-        df = pd.concat([fraud, legit]).sample(frac=1, random_state=42).reset_index(drop=True)
-        logger.info(f"Fast mode: sampled to {len(df):,} rows ({len(fraud)} fraud, {n_legit} legit)")
+        df = df.groupby("isFraud").sample(frac=0.1, random_state=42).reset_index(drop=True)
+        logger.info("Fast mode: sampled %s rows at %.2f%% fraud", f"{len(df):,}", df["isFraud"].mean() * 100)
 
     return df
 
@@ -239,48 +244,58 @@ def load_data(fast: bool = False, force_synthetic: bool = False) -> pd.DataFrame
 # ── Feature engineering ───────────────────────────────────────────────
 
 
-def encode_column(series: pd.Series, mapping: dict[str, int]) -> tuple[pd.Series, dict[str, int]]:
-    """Fit a string→int encoder on a series. Returns encoded series + full mapping."""
-    # Build mapping: extend with any new values seen in training data
-    extended = dict(mapping)  # start from known codes
-    for val in series.dropna().unique():
-        key = str(val).strip().lower()
-        if key not in extended:
-            extended[key] = len(extended)
+def encode_column(
+    series: pd.Series, mapping: dict[str, int], *, fit: bool = True
+) -> tuple[pd.Series, dict[str, int]]:
+    """Encode a series, extending the mapping only during training."""
+    extended = dict(mapping)
+    if fit:
+        for val in series.dropna().unique():
+            key = str(val).strip().lower()
+            if key not in extended:
+                extended[key] = len(extended)
     encoded = series.apply(lambda v: extended.get(str(v).strip().lower(), UNKNOWN_CODE) if pd.notna(v) else UNKNOWN_CODE)
     return encoded, extended
 
 
-def build_features(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, dict[str, int]]]:
+def build_features(
+    df: pd.DataFrame, *, fitted_encoders: dict[str, dict[str, int]] | None = None
+) -> tuple[pd.DataFrame, dict[str, dict[str, int]]]:
     """
     Engineer all features in FEATURE_COLUMNS order.
     Returns (feature_df, encoder_dicts) where encoder_dicts are saved in the artifact.
     """
     logger.info("Engineering features...")
     out = pd.DataFrame(index=df.index)
+    encoders = {}
+
+    def encode(key: str, series: pd.Series, default: dict[str, int]) -> pd.Series:
+        mapping = default if fitted_encoders is None else fitted_encoders.get(key, default)
+        values, encoders[key] = encode_column(series, mapping, fit=fitted_encoders is None)
+        return values
+
+    missing = pd.Series(None, index=df.index, dtype=object)
 
     # Amount
     out[FEAT_AMOUNT] = df["TransactionAmt"].fillna(0.0)
 
     # ProductCD
-    out[FEAT_PRODUCT], product_enc = encode_column(df.get("ProductCD", pd.Series(dtype=str)), PRODUCT_CODES)
+    out[FEAT_PRODUCT] = encode("product_encoder", df.get("ProductCD", missing), PRODUCT_CODES)
 
     # Card features
-    out[FEAT_CARD4], card4_enc = encode_column(df.get("card4", pd.Series(dtype=str)), CARD4_CODES)
-    out[FEAT_CARD6], card6_enc = encode_column(df.get("card6", pd.Series(dtype=str)), CARD6_CODES)
+    out[FEAT_CARD4] = encode("card4_encoder", df.get("card4", missing), CARD4_CODES)
+    out[FEAT_CARD6] = encode("card6_encoder", df.get("card6", missing), CARD6_CODES)
 
     # Email domain
-    email_domain_series = df.get("P_emaildomain", pd.Series(dtype=str))
-    out[FEAT_EMAIL_DOMAIN], email_enc = encode_column(email_domain_series, {})
+    email_domain_series = df.get("P_emaildomain", missing)
+    out[FEAT_EMAIL_DOMAIN] = encode("email_domain_encoder", email_domain_series, {})
 
     # Device
-    out[FEAT_DEVICE_TYPE], device_type_enc = encode_column(
-        df.get("DeviceType", pd.Series(dtype=str)), DEVICE_TYPE_CODES
-    )
-    device_info_series = df.get("DeviceInfo", pd.Series(dtype=str))
+    out[FEAT_DEVICE_TYPE] = encode("device_type_encoder", df.get("DeviceType", missing), DEVICE_TYPE_CODES)
+    device_info_series = df.get("DeviceInfo", missing)
     # Truncate device info to 50 chars to match inference
     device_info_series = device_info_series.apply(lambda v: str(v)[:50] if pd.notna(v) else None)
-    out[FEAT_DEVICE_INFO], device_info_enc = encode_column(device_info_series, {})
+    out[FEAT_DEVICE_INFO] = encode("device_info_encoder", device_info_series, {})
 
     # Velocity/count features (C1–C8 from IEEE-CIS map directly)
     for feat, col in [
@@ -336,15 +351,6 @@ def build_features(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, dict[str, 
 
     # Ensure column order matches FEATURE_COLUMNS exactly
     out = out[FEATURE_COLUMNS]
-
-    encoders = {
-        "product_encoder": product_enc,
-        "card4_encoder": card4_enc,
-        "card6_encoder": card6_enc,
-        "email_domain_encoder": email_enc,
-        "device_type_encoder": device_type_enc,
-        "device_info_encoder": device_info_enc,
-    }
 
     logger.info(f"Features built: {out.shape}")
     return out, encoders
@@ -679,8 +685,8 @@ def compute_global_shap(xgb: XGBClassifier, X_sample: pd.DataFrame) -> dict:
         shap_values = explainer.shap_values(sample)
         mean_abs = np.abs(shap_values).mean(axis=0)
         global_importance = {
-            FEATURE_COLUMNS[i]: float(mean_abs[i])
-            for i in range(len(FEATURE_COLUMNS))
+            feature: float(mean_abs[i])
+            for i, feature in enumerate(X_sample.columns)
         }
         return dict(sorted(global_importance.items(), key=lambda x: x[1], reverse=True))
     except Exception as e:
@@ -695,15 +701,20 @@ def compute_global_shap(xgb: XGBClassifier, X_sample: pd.DataFrame) -> dict:
 
 def save_artifact(
     xgb: XGBClassifier,
-    iso: IsolationForest,
-    iso_mean: float,
-    iso_std: float,
+    iso: IsolationForest | None,
+    iso_mean: float | None,
+    iso_std: float | None,
     blend_alpha: float,
     calibrator,
     calibrator_type: str,
     encoders: dict,
     metrics: dict,
     global_shap: dict,
+    data_source: str,
+    *,
+    artifact_dir: Path | None = None,
+    feature_columns: list[str] | None = None,
+    version_prefix: str = "xgb+iso",
 ) -> str:
     """
     Save the model artifact to ml/artifact/model.pkl and version.json.
@@ -711,7 +722,10 @@ def save_artifact(
     so that inference uses identical normalization and blending to training.
     Returns the version string.
     """
-    version = f"xgb+iso-{datetime.now().strftime('%Y.%m.%d-%H%M')}"
+    artifact_dir = artifact_dir if artifact_dir is not None else ARTIFACT_DIR
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    columns = feature_columns if feature_columns is not None else FEATURE_COLUMNS
+    version = f"{version_prefix}-{datetime.now().strftime('%Y.%m.%d-%H%M')}"
 
     artifact = {
         "xgb": xgb,
@@ -721,14 +735,15 @@ def save_artifact(
         "blend_alpha": blend_alpha,
         "calibrator": calibrator,
         "calibrator_type": calibrator_type,
-        "feature_columns": FEATURE_COLUMNS,
-        "categorical_columns": CATEGORICAL_COLUMNS,
+        "feature_columns": columns,
+        "categorical_columns": [column for column in columns if column in CATEGORICAL_COLUMNS],
         **encoders,
         "version": version,
         "metrics": metrics,
+        "data_source": data_source,
     }
 
-    artifact_path = ARTIFACT_DIR / "model.pkl"
+    artifact_path = artifact_dir / "model.pkl"
     logger.info(f"Saving artifact → {artifact_path}")
     with open(artifact_path, "wb") as f:
         pickle.dump(artifact, f, protocol=pickle.HIGHEST_PROTOCOL)
@@ -738,16 +753,17 @@ def save_artifact(
         "version": version,
         "trained_at": datetime.utcnow().isoformat() + "Z",
         "metrics": metrics,
+        "data_source": data_source,
         "blend_alpha": blend_alpha,
         "calibrator_type": calibrator_type,
-        "feature_columns": FEATURE_COLUMNS,
+        "feature_columns": columns,
         "artifact_sha256": hashlib.sha256(artifact_path.read_bytes()).hexdigest(),
     }
-    with open(ARTIFACT_DIR / "version.json", "w") as f:
+    with open(artifact_dir / "version.json", "w") as f:
         json.dump(version_info, f, indent=2)
 
     # Global SHAP importance (separate file, for the dashboard "why it works" slide)
-    with open(ARTIFACT_DIR / "global_shap.json", "w") as f:
+    with open(artifact_dir / "global_shap.json", "w") as f:
         json.dump(global_shap, f, indent=2)
 
     logger.info(f"Artifact saved. Version: {version} | alpha={blend_alpha:.2f} | cal={calibrator_type}")
@@ -761,13 +777,14 @@ def main():
     parser = argparse.ArgumentParser(description="FraudSpike model training pipeline")
     parser.add_argument("--fast", action="store_true", help="Use smaller sample for dev speed")
     parser.add_argument("--synthetic", action="store_true", help="Force synthetic data generation")
+    parser.add_argument("--data-dir", type=Path, help="Folder containing train_transaction.csv and train_identity.csv")
     parser.add_argument("--search-trials", type=int, default=3, help="Number of hyperparam search trials")
     args = parser.parse_args()
 
     logger.info(f"Training pipeline started — fast={args.fast}")
 
     # 1. Load data
-    df = load_data(fast=args.fast, force_synthetic=args.synthetic)
+    df = load_data(fast=args.fast, force_synthetic=args.synthetic, data_dir=args.data_dir)
     y = df["isFraud"].astype(int)
 
     # 2. Feature engineering
@@ -796,7 +813,11 @@ def main():
     global_shap = compute_global_shap(xgb, X_train)
 
     # 10. Save artifact
-    version = save_artifact(xgb, iso, iso_mean, iso_std, blend_alpha, calibrator, calibrator_type, encoders, metrics, global_shap)
+    data_source = "synthetic" if args.synthetic else "transaction_csv"
+    version = save_artifact(
+        xgb, iso, iso_mean, iso_std, blend_alpha, calibrator, calibrator_type,
+        encoders, metrics, global_shap, data_source,
+    )
 
     logger.info(f"Training complete! Version: {version}")
     logger.info("Run python ml/evaluate.py to update threshold table in config.yaml")

@@ -9,6 +9,7 @@ Spec §8.1: "scoring/ contains no policy and no side effects"
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from app.scoring.features import FeatureVector, build_feature_vector
@@ -20,6 +21,8 @@ logger = logging.getLogger(__name__)
 async def score_payment(
     payment: dict[str, Any],
     velocity: dict[str, float],
+    *,
+    scored_at: datetime | None = None,
 ) -> ScoringResult:
     """
     Full scoring pipeline for a single payment.
@@ -43,11 +46,15 @@ async def score_payment(
         velocity=velocity,
         email_domain_encoder=email_domain_encoder,
         device_info_encoder=device_info_encoder,
+        product_encoder=artifact.get("product_encoder"),
+        card4_encoder=artifact.get("card4_encoder"),
+        card6_encoder=artifact.get("card6_encoder"),
+        device_type_encoder=artifact.get("device_type_encoder"),
+        scored_at=scored_at,
     )
 
-    logger.debug(f"Feature vector built: amount={fv.TransactionAmt}, hash={fv.to_hash()[:16]}...")
-
     result: ScoringResult = model.score(fv)
+    logger.debug(f"Model input hash={result.feature_vector_hash[:16]}...")
 
     logger.info(
         f"Scored payment: p={result.p:.3f}, reasons={[r.value for r in result.reasons]}, "

@@ -1,0 +1,20 @@
+{
+  "version": "xgb-shared-2026.12.23-1353",
+  "trained_at": "2026-12-23T08:23:42.701715Z",
+  "metrics": {
+    "roc_auc": 0.7363455216836593,
+    "pr_auc": 0.10626606372776623,
+    "brier": 0.03220918005954033
+  },
+  "data_source": "transaction_csv",
+  "blend_alpha": 1.0,
+  "calibrator_type": "isotonic",
+  "feature_columns": [
+    "card4",
+    "card6",
+    "P_emaildomain",
+    "DeviceType",
+    "is_disposable_email"
+  ],
+  "artifact_sha256": "eb3ef1018cbdb1ee27b2c9f86f410353483fa294d21b4e68b95089e16aa5ad93"
+}

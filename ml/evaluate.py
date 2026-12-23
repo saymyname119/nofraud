@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from app.config import get_amount_thresholds
 from app.scoring.features import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, FEAT_AMOUNT
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -38,10 +39,6 @@ logger = logging.getLogger(__name__)
 
 ARTIFACT_DIR = ROOT / "ml" / "artifact"
 CONFIG_PATH = ROOT / "config.yaml"
-DATASET_DIR = ROOT / "data" if (ROOT / "data" / "train_transaction.csv").exists() else (ROOT / "ieee-fraud-detection")
-
-# Amount buckets to evaluate thresholds for (₹ values)
-AMOUNT_BUCKET_MAXES = [500, 5000, float("inf")]
 
 
 def load_artifact():
@@ -52,37 +49,39 @@ def load_artifact():
         return pickle.load(f)
 
 
-def get_test_predictions(artifact: dict, fast: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def get_test_predictions(
+    artifact: dict, fast: bool = True, synthetic: bool = False, data_dir: Path | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Reload the test split of IEEE-CIS, run inference, return (p_fraud, y_true, amounts).
     Uses the same time-split logic as train.py.
     """
     from ml.train import load_data, build_features, time_split, blend_scores
 
-    df = load_data(fast=fast)
+    df = load_data(fast=fast, force_synthetic=synthetic, data_dir=data_dir)
     y = df["isFraud"].astype(int)
-    X, _ = build_features(df)  # encoders from artifact, not re-fitted
+    X, _ = build_features(df, fitted_encoders=artifact)
     _, _, _, _, X_test, y_test = time_split(df, X, y)
 
     xgb = artifact["xgb"]
-    iso = artifact["iso"]
+    iso = artifact.get("iso")
     calibrator = artifact["calibrator"]
     iso_mean = artifact.get("iso_mean", None)
     iso_std = artifact.get("iso_std", None)
     blend_alpha = float(artifact.get("blend_alpha", 0.75))
     calibrator_type = artifact.get("calibrator_type", "isotonic")
 
-    numeric_cols = [c for c in FEATURE_COLUMNS if c not in CATEGORICAL_COLUMNS]
-
-    xgb_raw = xgb.predict_proba(X_test)[:, 1]
-    iso_scores = iso.score_samples(X_test[numeric_cols].values)
-
-    if iso_mean is not None and iso_std is not None:
-        blended = blend_scores(xgb_raw, iso_scores, iso_mean, iso_std, blend_alpha)
-    else:
-        # Legacy fallback for old artifacts
-        iso_norm = np.clip((-iso_scores) / 0.7, 0.0, 1.0)
-        blended = 0.75 * xgb_raw + 0.25 * iso_norm
+    model_columns = artifact.get("feature_columns", FEATURE_COLUMNS)
+    xgb_raw = xgb.predict_proba(X_test[model_columns])[:, 1]
+    blended = xgb_raw
+    if iso is not None:
+        numeric_cols = [c for c in model_columns if c not in CATEGORICAL_COLUMNS]
+        iso_scores = iso.score_samples(X_test[numeric_cols].values)
+        if iso_mean is not None and iso_std:
+            blended = blend_scores(xgb_raw, iso_scores, iso_mean, iso_std, blend_alpha)
+        else:
+            iso_norm = np.clip((-iso_scores) / 0.7, 0.0, 1.0)
+            blended = blend_alpha * xgb_raw + (1.0 - blend_alpha) * iso_norm
 
     if calibrator_type == "platt" or hasattr(calibrator, "predict_proba"):
         p_fraud = np.clip(calibrator.predict_proba(blended.reshape(-1, 1))[:, 1], 0, 1)
@@ -109,9 +108,7 @@ def expected_cost_scalar(p: float, amount: float, hold: bool, cost_params: dict)
 
 def sweep_threshold_for_bucket(
     p_fraud: np.ndarray,
-    y_true: np.ndarray,
     amounts: np.ndarray,
-    max_amount: float,
     cost_params: dict,
     n_thresholds: int = 50,
 ) -> float:
@@ -119,22 +116,15 @@ def sweep_threshold_for_bucket(
     Sweep thresholds ∈ [0,1] for transactions in this amount bucket.
     Pick the threshold that minimises total expected cost on the validation set.
     """
-    mask = amounts <= max_amount
-    if mask.sum() == 0:
-        return 0.5  # fallback
-
-    p_bucket = p_fraud[mask]
-    amounts_bucket = amounts[mask]
-
     thresholds = np.linspace(0.01, 0.99, n_thresholds)
-    best_thresh = 0.5
+    best_thresh = thresholds[0]
     best_cost = float("inf")
 
     for thresh in thresholds:
-        holds = p_bucket >= thresh
+        holds = p_fraud >= thresh
         total_cost = sum(
             expected_cost_scalar(float(p), float(a), bool(h), cost_params)
-            for p, a, h in zip(p_bucket, amounts_bucket, holds)
+            for p, a, h in zip(p_fraud, amounts, holds)
         )
         if total_cost < best_cost:
             best_cost = total_cost
@@ -143,14 +133,11 @@ def sweep_threshold_for_bucket(
     return round(best_thresh, 3)
 
 
-def run_sweep(artifact: dict, fast: bool) -> list[dict]:
+def run_sweep(p_fraud: np.ndarray, amounts: np.ndarray) -> list[dict]:
     """
     Run the cost sweep for each amount bucket.
     Returns the threshold table as a list of dicts (matching config.yaml format).
     """
-    logger.info("Loading test data for threshold sweep...")
-    p_fraud, y_true, amounts = get_test_predictions(artifact, fast=fast)
-
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     cost_params = cfg["cost_params"]
@@ -160,19 +147,19 @@ def run_sweep(artifact: dict, fast: bool) -> list[dict]:
     thresholds = []
     prev_max = 0.0
 
-    for i, max_amt in enumerate(AMOUNT_BUCKET_MAXES):
+    for bucket in get_amount_thresholds():
+        max_amt = bucket["max_amount"]
         # Mask to this bucket (> prev_max, <= max_amt)
         bucket_mask = (amounts > prev_max) & (
             amounts <= max_amt if max_amt != float("inf") else np.ones(len(amounts), dtype=bool)
         )
 
         if bucket_mask.sum() < 10:
-            logger.warning(f"Bucket max={max_amt}: only {bucket_mask.sum()} samples, using default")
-            thresh = 0.5
+            logger.warning(f"Bucket max={max_amt}: only {bucket_mask.sum()} samples, keeping configured threshold")
+            thresh = float(bucket["min_fraud_prob"])
         else:
             thresh = sweep_threshold_for_bucket(
-                p_fraud[bucket_mask], y_true[bucket_mask], amounts[bucket_mask],
-                max_amount=max_amt, cost_params=cost_params
+                p_fraud[bucket_mask], amounts[bucket_mask], cost_params=cost_params
             )
 
         label = f"₹{int(prev_max):,}–₹{int(max_amt):,}" if max_amt != float("inf") else f"₹{int(prev_max):,}+"
@@ -187,13 +174,11 @@ def run_sweep(artifact: dict, fast: bool) -> list[dict]:
     return thresholds
 
 
-def compare_baselines(artifact: dict, thresholds: list[dict], fast: bool) -> None:
+def compare_baselines(p_fraud: np.ndarray, amounts: np.ndarray, thresholds: list[dict]) -> None:
     """
     Spec §6.5: Compare allow-all, fixed-0.5, and amount-aware model.
     Log the ₹ difference (the slide that proves the model earns its keep).
     """
-    p_fraud, y_true, amounts = get_test_predictions(artifact, fast=fast)
-
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     cost_params = cfg["cost_params"]
@@ -241,12 +226,15 @@ def update_config(thresholds: list[dict]) -> None:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fast", action="store_true", help="Use 10% data sample")
+    parser.add_argument("--synthetic", action="store_true", help="Use synthetic development data")
+    parser.add_argument("--data-dir", type=Path, help="Folder containing the IEEE-CIS training CSVs")
     parser.add_argument("--no-update", action="store_true", help="Don't write to config.yaml")
     args = parser.parse_args()
 
     artifact = load_artifact()
-    thresholds = run_sweep(artifact, fast=args.fast)
-    compare_baselines(artifact, thresholds, fast=args.fast)
+    p_fraud, _, amounts = get_test_predictions(artifact, args.fast, args.synthetic, args.data_dir)
+    thresholds = run_sweep(p_fraud, amounts)
+    compare_baselines(p_fraud, amounts, thresholds)
 
     if not args.no_update:
         update_config(thresholds)

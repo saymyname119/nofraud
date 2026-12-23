@@ -20,15 +20,15 @@ export interface AuditRecord {
   timestamp: string;
   previous_log_hash: string;
   record_hash: string;
+  hash_valid: boolean;
 }
 
 export interface CostStats {
   period: string;
   total_volume: number;
-  fraud_prevented: number;
-  false_positives_count: number;
+  held_volume: number;
   total_decisions: number;
-  action_breakdown: { CAPTURE: number; VERIFY: number; HOLD: number };
+  action_breakdown: Record<'CAPTURE' | 'VERIFY' | 'HOLD' | 'PASS (shadow)', number>;
 }
 
 export interface BreakerStatus {
@@ -39,22 +39,88 @@ export interface BreakerStatus {
 
 const API_BASE = '/api/v1/dashboard';
 
-export async function fetchPayments(): Promise<PaymentDecision[]> {
-  const res = await fetch(`${API_BASE}/payments`);
+export interface PredictionInput {
+  amount_inr: string;
+  method: string;
+  card_network?: string;
+  card_type?: string;
+  email_domain?: string;
+  device?: string;
+}
+
+export interface PredictionResult {
+  p_fraud: number;
+  reasons: string[];
+  model_version: string;
+  suggested_action: 'CAPTURE' | 'VERIFY' | 'HOLD';
+  velocity_review_applied: boolean;
+}
+
+export interface HistoryPrediction {
+  name: string;
+  past_payments: number;
+  payments_last_five_minutes: number;
+  average_payment_inr: number | null;
+  prediction: PredictionResult;
+}
+
+export interface PriorPaymentInput {
+  amount_inr: string;
+  paid_at: string;
+}
+
+async function requestPrediction<T>(
+  path: string,
+  input: PredictionInput | { payment: PredictionInput; history: PriorPaymentInput[] },
+  validationMessage = 'Check the amount and use an email domain such as example.com.',
+): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (response.status === 422) {
+    const result: { detail?: unknown } | null = await response.json().catch(() => null);
+    throw new Error(typeof result?.detail === 'string' ? result.detail : validationMessage);
+  }
+  if (!response.ok) {
+    throw new Error('The model could not score this payment. Try again.');
+  }
+  return response.json();
+}
+
+export function predictPayment(input: PredictionInput): Promise<PredictionResult> {
+  return requestPrediction('/api/v1/predictions', input);
+}
+
+export function comparePaymentHistories(input: PredictionInput): Promise<HistoryPrediction[]> {
+  return requestPrediction('/api/v1/predictions/compare', input);
+}
+
+export function compareCustomPaymentHistory(payment: PredictionInput, history: PriorPaymentInput[]): Promise<HistoryPrediction[]> {
+  return requestPrediction(
+    '/api/v1/predictions/compare/custom',
+    { payment, history },
+    'Check the current payment details and enter an amount and an earlier date and time for each previous payment.',
+  );
+}
+
+export async function fetchPayments(signal?: AbortSignal): Promise<PaymentDecision[]> {
+  const res = await fetch(`${API_BASE}/payments`, { signal });
   if (!res.ok) throw new Error('Failed to fetch payments');
   const data = await res.json();
   return data.payments;
 }
 
-export async function fetchAuditLog(): Promise<AuditRecord[]> {
-  const res = await fetch(`${API_BASE}/audit`);
+export async function fetchAuditLog(signal?: AbortSignal): Promise<AuditRecord[]> {
+  const res = await fetch(`${API_BASE}/audit`, { signal });
   if (!res.ok) throw new Error('Failed to fetch audit log');
   const data = await res.json();
   return data.logs;
 }
 
-export async function fetchStats(): Promise<CostStats> {
-  const res = await fetch(`${API_BASE}/stats`);
+export async function fetchStats(signal?: AbortSignal): Promise<CostStats> {
+  const res = await fetch(`${API_BASE}/stats`, { signal });
   if (!res.ok) throw new Error('Failed to fetch stats');
   return await res.json();
 }
@@ -79,6 +145,7 @@ export function useSSE(endpoint: string = `${API_BASE}/events`) {
 
     const connect = () => {
       eventSource = new EventSource(endpoint);
+      eventSource.onopen = () => setLastEventId('connected-' + Date.now());
       
       // The backend broadcasts named events: "event: new_payment\ndata: ...\n\n"
       // EventSource.onmessage only fires for UNNAMED events.
