@@ -19,7 +19,7 @@ Customer Pays → Razorpay Authorizes (Funds reserved, NOT captured)
 ```
 
 1. **Reversible Hold**: Orders use Razorpay's delayed capture (`payment_capture = 0`). The money is reserved, but not settled.
-2. **Explainable scoring**: The training pipeline can blend **XGBoost** and **Isolation Forest**. The bundled IEEE-CIS model uses calibrated XGBoost scores with **SHAP reason codes**.
+2. **Explainable scoring**: The serving model uses IEEE-CIS fields that also exist in the app, including card type, card network, email domain, and device type. Calibrated XGBoost scores include **SHAP reason codes**. A configurable recent-activity rule can require verification independently.
 3. **Amount-Aware Thresholds**: A ₹100 payment needs near-certainty to pause; a ₹50,000 payment faces stricter scrutiny.
 4. **Tamper-Evident Audit Trail**: Every decision is logged into an append-only SHA-256 hash chain.
 5. **Live Merchant Dashboard**: Real-time event streaming (SSE) showing transactions, reason breakdowns, and audit integrity.
@@ -113,9 +113,10 @@ Key tunables live in [`config.yaml`](config.yaml):
 | `thresholds.amount_buckets` | Amount-tiered risk cutoffs | Configured |
 | `thresholds.verify_threshold_ratio` | Multiplier applied to each HOLD cutoff to determine when VERIFY starts | `0.6` |
 | `circuit_breaker.hold_rate_threshold` | Max hold percentage before fail-open safety trips | `0.05` (5%) |
-| `model.artifact_path`, `model.version_path` | Model and manifest paths, relative to the repository root or absolute | `ml/artifact/model.pkl`, `ml/artifact/version.json` |
+| `model.artifact_path`, `model.version_path` | Model and manifest paths, relative to the repository root or absolute | `ml/artifact/serving/model.pkl`, `ml/artifact/serving/version.json` |
+| `velocity_review.prior_payments_5min` | Prior payments by the same customer that can send a capture decision to verification | `5` |
 
-The velocity feature windows stay fixed at the durations expected by the trained model. The dashboard reports recorded decision counts and amounts from the last 24 hours. `/api/v1/dashboard/stats` returns `held_volume` and `action_breakdown` for those figures.
+The serving model estimates risk from the payment details. The review policy uses a five-minute window of prior customer payments to request verification when needed. The dashboard reports recorded decision counts and amounts from the last 24 hours. See [evaluation results](RESULTS.md) for the benchmark and serving model metrics.
 
 ---
 

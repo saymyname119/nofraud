@@ -8,13 +8,14 @@ import pandas as pd
 import pytest
 
 from app.main import app, lifespan, ROOT
+from app.scoring.features import SERVING_FEATURE_COLUMNS
 from app.scoring.model import FraudModel, get_model
 from ml.evaluate import run_sweep
 from ml.train import build_features, load_data
 
 
-ARTIFACT = Path("ml/artifact/model.pkl")
-MANIFEST = Path("ml/artifact/version.json")
+ARTIFACT = Path("ml/artifact/serving/model.pkl")
+MANIFEST = Path("ml/artifact/serving/version.json")
 
 
 def test_bundled_manifest_matches_artifact():
@@ -24,6 +25,7 @@ def test_bundled_manifest_matches_artifact():
     for field in ("version", "metrics", "blend_alpha", "calibrator_type", "feature_columns"):
         assert manifest[field] == model._model[field]
     assert model.version == manifest["version"]
+    assert manifest["feature_columns"] == SERVING_FEATURE_COLUMNS
 
 
 def test_load_ignores_manifest_from_another_model(tmp_path, caplog):

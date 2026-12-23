@@ -14,12 +14,16 @@ IEEE-CIS → Razorpay field mapping (spec §6.2):
   DeviceInfo       → device fingerprint / user-agent
   C1–C14           → velocity count features (self-computed)
   D1–D15           → time-delta features (time since last tx)
+
+The C and D aliases are retained for the historical benchmark. The serving
+artifact uses the shared field list and leaves recent activity to policy.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -164,13 +168,13 @@ class FeatureVector:
     dow_sin: float = 0.0           # sin(2π × D4 / 7)
     dow_cos: float = 1.0           # cos(2π × D4 / 7)
 
-    def to_array(self) -> list[float]:
-        """Return feature values in FEATURE_COLUMNS order."""
-        return [getattr(self, col) for col in FEATURE_COLUMNS]
+    def to_array(self, columns: Sequence[str] = FEATURE_COLUMNS) -> list[float]:
+        """Return feature values in the requested model order."""
+        return [getattr(self, col) for col in columns]
 
-    def to_hash(self) -> str:
+    def to_hash(self, columns: Sequence[str] = FEATURE_COLUMNS) -> str:
         """SHA-256 of the canonical JSON feature vector (sorted keys)."""
-        d = {col: getattr(self, col) for col in FEATURE_COLUMNS}
+        d = {col: getattr(self, col) for col in columns}
         canonical = json.dumps(d, sort_keys=True, separators=(",", ":"))
         return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -185,6 +189,10 @@ CARD6_CODES = {"debit": 0, "credit": 1, "charge card": 2}
 DEVICE_TYPE_CODES = {"desktop": 0, "mobile": 1, "tablet": 2}
 
 UNKNOWN_CODE = -1  # sentinel for unseen categories
+
+# The Kaggle benchmark's anonymized counters and time offsets have different
+# meanings from live velocity. Only these shared fields feed the serving model.
+SERVING_FEATURE_COLUMNS = [FEAT_CARD4, FEAT_CARD6, FEAT_EMAIL_DOMAIN, FEAT_DEVICE_TYPE, FEAT_IS_DISPOSABLE_EMAIL]
 
 
 def encode_categorical(value: str | None, mapping: dict[str, int]) -> int:
@@ -255,12 +263,12 @@ def build_feature_vector(
     device_info_raw = notes.get("device_info") or payment.get("user_agent") or ""
 
     # Infer device type from user agent / device_info
-    device_type_str = "desktop"
+    device_type_str = "desktop" if device_info_raw else None
     ua = device_info_raw.lower()
-    if any(x in ua for x in ["mobile", "android", "iphone", "ios"]):
-        device_type_str = "mobile"
-    elif "tablet" in ua or "ipad" in ua:
+    if "tablet" in ua or "ipad" in ua:
         device_type_str = "tablet"
+    elif any(x in ua for x in ["mobile", "android", "iphone", "ios"]):
+        device_type_str = "mobile"
 
     # Time features
     now = scored_at or datetime.now(timezone.utc)

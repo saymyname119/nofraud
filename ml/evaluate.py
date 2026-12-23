@@ -64,24 +64,24 @@ def get_test_predictions(
     _, _, _, _, X_test, y_test = time_split(df, X, y)
 
     xgb = artifact["xgb"]
-    iso = artifact["iso"]
+    iso = artifact.get("iso")
     calibrator = artifact["calibrator"]
     iso_mean = artifact.get("iso_mean", None)
     iso_std = artifact.get("iso_std", None)
     blend_alpha = float(artifact.get("blend_alpha", 0.75))
     calibrator_type = artifact.get("calibrator_type", "isotonic")
 
-    numeric_cols = [c for c in FEATURE_COLUMNS if c not in CATEGORICAL_COLUMNS]
-
-    xgb_raw = xgb.predict_proba(X_test)[:, 1]
-    iso_scores = iso.score_samples(X_test[numeric_cols].values)
-
-    if iso_mean is not None and iso_std is not None:
-        blended = blend_scores(xgb_raw, iso_scores, iso_mean, iso_std, blend_alpha)
-    else:
-        # Legacy fallback for old artifacts
-        iso_norm = np.clip((-iso_scores) / 0.7, 0.0, 1.0)
-        blended = 0.75 * xgb_raw + 0.25 * iso_norm
+    model_columns = artifact.get("feature_columns", FEATURE_COLUMNS)
+    xgb_raw = xgb.predict_proba(X_test[model_columns])[:, 1]
+    blended = xgb_raw
+    if iso is not None:
+        numeric_cols = [c for c in model_columns if c not in CATEGORICAL_COLUMNS]
+        iso_scores = iso.score_samples(X_test[numeric_cols].values)
+        if iso_mean is not None and iso_std:
+            blended = blend_scores(xgb_raw, iso_scores, iso_mean, iso_std, blend_alpha)
+        else:
+            iso_norm = np.clip((-iso_scores) / 0.7, 0.0, 1.0)
+            blended = blend_alpha * xgb_raw + (1.0 - blend_alpha) * iso_norm
 
     if calibrator_type == "platt" or hasattr(calibrator, "predict_proba"):
         p_fraud = np.clip(calibrator.predict_proba(blended.reshape(-1, 1))[:, 1], 0, 1)

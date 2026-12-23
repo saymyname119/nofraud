@@ -53,6 +53,7 @@ export interface PredictionResult {
   reasons: string[];
   model_version: string;
   suggested_action: 'CAPTURE' | 'VERIFY' | 'HOLD';
+  velocity_review_applied: boolean;
 }
 
 export interface HistoryPrediction {

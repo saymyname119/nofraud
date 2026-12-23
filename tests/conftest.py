@@ -7,14 +7,16 @@ import os
 # Override settings before app is imported
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///test.db"
 
-from app.main import app
+from app.main import app, ROOT
 from app.audit.models import Base
+from app.config import get_model_cfg
 from app.database import get_session
 from app.scoring.model import init_model
 
 @pytest.fixture(scope="session", autouse=True)
 def loaded_model():
-    init_model("ml/artifact/model.pkl", "ml/artifact/version.json")
+    model = get_model_cfg()
+    init_model(ROOT / model["artifact_path"], ROOT / model["version_path"])
 
 
 @pytest.fixture

@@ -64,6 +64,10 @@ async def test_history_comparison_changes_only_velocity(client, db_session, meth
     for result in results:
         assert 0 <= result["prediction"]["p_fraud"] <= 1
         assert result["prediction"]["model_version"] == get_model().version
+    predictions = [result["prediction"] for result in results]
+    assert len({prediction["p_fraud"] for prediction in predictions}) == 1
+    assert [prediction["velocity_review_applied"] for prediction in predictions] == [False, False, True]
+    assert predictions[-1]["suggested_action"] == "VERIFY"
 
     execute.assert_not_called()
     for table in (AuditRecord, DecisionCache, VelocityRecord):

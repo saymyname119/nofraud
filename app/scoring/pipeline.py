@@ -53,9 +53,8 @@ async def score_payment(
         scored_at=scored_at,
     )
 
-    logger.debug(f"Feature vector built: amount={fv.TransactionAmt}, hash={fv.to_hash()[:16]}...")
-
     result: ScoringResult = model.score(fv)
+    logger.debug(f"Model input hash={result.feature_vector_hash[:16]}...")
 
     logger.info(
         f"Scored payment: p={result.p:.3f}, reasons={[r.value for r in result.reasons]}, "

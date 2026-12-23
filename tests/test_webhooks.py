@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import hmac
@@ -11,7 +11,7 @@ from unittest.mock import patch
 from sqlalchemy import delete, update
 
 from app.audit.log import get_all_records
-from app.audit.models import DecisionCache
+from app.audit.models import DecisionCache, VelocityRecord
 from app.config import get_settings
 from app.scoring.pipeline import score_payment
 
@@ -82,6 +82,29 @@ async def send_authorization(client, payload):
         content=json.dumps(payload).encode(),
         headers={"x-razorpay-signature": sign_payload(payload)},
     )
+
+
+async def test_webhook_requests_verification_for_a_recent_burst(client, db_session, monkeypatch):
+    monkeypatch.setattr("app.action.razorpay_client.is_razorpay_mock", lambda: True)
+    email = "burst@example.test"
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    db_session.add_all([
+        VelocityRecord(email=email, amount=400, timestamp=now - timedelta(seconds=30 * i), tx_id=f"earlier_{i}")
+        for i in range(1, 6)
+    ])
+    await db_session.commit()
+
+    response = await send_authorization(client, authorization({
+        "id": "pay_burst_review", "amount": 49900, "email": email, "method": "card",
+    }))
+    assert response.status_code == 200
+    decided, action = await get_all_records(db_session)
+    assert decided["action"] == "VERIFY"
+    assert decided["layer_verdicts"]["ml"] == "CAPTURE"
+    assert decided["layer_verdicts"]["velocity_review"] == "VERIFY"
+    assert "VELOCITY_HIGH" in decided["reasons"]
+    assert action["action_status"] == "SUCCESS"
+    assert action["razorpay_response"]["mock"] is True
 
 
 @pytest.mark.parametrize(

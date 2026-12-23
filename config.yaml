@@ -27,8 +27,10 @@ compliance:
   allowlisted_emails: []
   sanctioned_keywords: []
 model:
-  artifact_path: ml/artifact/model.pkl
-  version_path: ml/artifact/version.json
+  artifact_path: ml/artifact/serving/model.pkl
+  version_path: ml/artifact/serving/version.json
+velocity_review:
+  prior_payments_5min: 5
 step_up:
   payment_link_expiry_minutes: 15
   description: Please verify this payment to proceed

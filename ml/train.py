@@ -17,7 +17,8 @@ Usage:
     python ml/train.py               # full training run
     python ml/train.py --synthetic   # explicitly generate a synthetic development dataset
 
-The artifact path is ml/artifact/model.pkl and must match config.yaml model.artifact_path.
+The artifact at ml/artifact/model.pkl is the offline benchmark. Run
+python -m ml.train_serving to train the separately configured serving artifact.
 """
 from __future__ import annotations
 
@@ -682,8 +683,8 @@ def compute_global_shap(xgb: XGBClassifier, X_sample: pd.DataFrame) -> dict:
         shap_values = explainer.shap_values(sample)
         mean_abs = np.abs(shap_values).mean(axis=0)
         global_importance = {
-            FEATURE_COLUMNS[i]: float(mean_abs[i])
-            for i in range(len(FEATURE_COLUMNS))
+            feature: float(mean_abs[i])
+            for i, feature in enumerate(X_sample.columns)
         }
         return dict(sorted(global_importance.items(), key=lambda x: x[1], reverse=True))
     except Exception as e:
@@ -698,9 +699,9 @@ def compute_global_shap(xgb: XGBClassifier, X_sample: pd.DataFrame) -> dict:
 
 def save_artifact(
     xgb: XGBClassifier,
-    iso: IsolationForest,
-    iso_mean: float,
-    iso_std: float,
+    iso: IsolationForest | None,
+    iso_mean: float | None,
+    iso_std: float | None,
     blend_alpha: float,
     calibrator,
     calibrator_type: str,
@@ -708,6 +709,10 @@ def save_artifact(
     metrics: dict,
     global_shap: dict,
     data_source: str,
+    *,
+    artifact_dir: Path | None = None,
+    feature_columns: list[str] | None = None,
+    version_prefix: str = "xgb+iso",
 ) -> str:
     """
     Save the model artifact to ml/artifact/model.pkl and version.json.
@@ -715,7 +720,10 @@ def save_artifact(
     so that inference uses identical normalization and blending to training.
     Returns the version string.
     """
-    version = f"xgb+iso-{datetime.now().strftime('%Y.%m.%d-%H%M')}"
+    artifact_dir = artifact_dir if artifact_dir is not None else ARTIFACT_DIR
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    columns = feature_columns if feature_columns is not None else FEATURE_COLUMNS
+    version = f"{version_prefix}-{datetime.now().strftime('%Y.%m.%d-%H%M')}"
 
     artifact = {
         "xgb": xgb,
@@ -725,15 +733,15 @@ def save_artifact(
         "blend_alpha": blend_alpha,
         "calibrator": calibrator,
         "calibrator_type": calibrator_type,
-        "feature_columns": FEATURE_COLUMNS,
-        "categorical_columns": CATEGORICAL_COLUMNS,
+        "feature_columns": columns,
+        "categorical_columns": [column for column in columns if column in CATEGORICAL_COLUMNS],
         **encoders,
         "version": version,
         "metrics": metrics,
         "data_source": data_source,
     }
 
-    artifact_path = ARTIFACT_DIR / "model.pkl"
+    artifact_path = artifact_dir / "model.pkl"
     logger.info(f"Saving artifact → {artifact_path}")
     with open(artifact_path, "wb") as f:
         pickle.dump(artifact, f, protocol=pickle.HIGHEST_PROTOCOL)
@@ -746,14 +754,14 @@ def save_artifact(
         "data_source": data_source,
         "blend_alpha": blend_alpha,
         "calibrator_type": calibrator_type,
-        "feature_columns": FEATURE_COLUMNS,
+        "feature_columns": columns,
         "artifact_sha256": hashlib.sha256(artifact_path.read_bytes()).hexdigest(),
     }
-    with open(ARTIFACT_DIR / "version.json", "w") as f:
+    with open(artifact_dir / "version.json", "w") as f:
         json.dump(version_info, f, indent=2)
 
     # Global SHAP importance (separate file, for the dashboard "why it works" slide)
-    with open(ARTIFACT_DIR / "global_shap.json", "w") as f:
+    with open(artifact_dir / "global_shap.json", "w") as f:
         json.dump(global_shap, f, indent=2)
 
     logger.info(f"Artifact saved. Version: {version} | alpha={blend_alpha:.2f} | cal={calibrator_type}")

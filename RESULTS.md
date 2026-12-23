@@ -12,16 +12,25 @@ The metrics below were reproduced on the final chronological split of the labele
 
 | Model | ROC-AUC | Average precision | Brier score |
 | --- | ---: | ---: | ---: |
-| Bundled artifact, xgb+iso-2026.08.25-1558 | 0.846505 | 0.370405 | 0.026033 |
-| Separate full-data retraining run | 0.837674 | 0.339021 | 0.027059 |
+| Historical IEEE-CIS benchmark, xgb+iso-2026.08.25-1558 | 0.846505 | 0.370405 | 0.026033 |
+| Historical full-data retraining run | 0.837674 | 0.339021 | 0.027059 |
+| Serving model, xgb-shared-2026.12.23-1353 | 0.736346 | 0.106266 | 0.032209 |
 
-The bundled model uses isotonic calibration and an XGBoost blend weight of 1.0. Its version, metrics, and artifact SHA-256 are recorded in [the manifest](ml/artifact/version.json). [Global SHAP values](ml/artifact/global_shap.json) are mean absolute contributions from 500 training rows sampled with seed 42 and scored with the bundled XGBoost model. The three largest in that sample were C5 (0.5732), transaction amount (0.2667), and D2 (0.2606).
+The [historical artifact](ml/artifact/version.json) uses IEEE-CIS anonymized counters and time offsets. Those columns were previously populated with defined live payment counts and time intervals in the app. The two feature sets describe different activity, which caused the sample payment burst to score lower in a controlled comparison. The six prior payments had been passed through correctly. [IEEE-CIS feature description](https://developer.nvidia.com/blog/leveraging-machine-learning-to-detect-fraud-tips-to-developing-a-winning-kaggle-solution/)
 
-These are offline discrimination and calibration metrics. The serving pipeline derives velocity from Razorpay events, while the Kaggle pipeline uses anonymized dataset features as proxies. The dashboard reports recorded hold volume, verification counts, and decision volume. Actual payment outcomes would require chargeback or review labels.
+The [serving artifact](ml/artifact/serving/version.json) uses card network, card type, email domain, device type, and the disposable-domain indicator. Its categorical mappings were fitted on the training split. The narrower input set produces lower offline discrimination than the historical benchmark. A separately configured velocity rule uses recorded history to require verification. The dashboard displays that policy outcome independently of the model probability.
+
+These are offline discrimination and calibration metrics. The dashboard reports recorded hold volume, verification counts, and decision volume. Measuring real payment outcomes requires chargeback or review labels.
 
 ## Reproduce a training run
 
-In a separate working copy with the Python requirements installed, place the Kaggle training CSVs in a folder and run:
+With the Python requirements installed, place the Kaggle training CSVs in a folder. To train the serving model:
+
+```powershell
+python -m ml.train_serving --data-dir 'C:/datasets/ieee-fraud-detection' --output-dir 'ml/artifact/serving'
+```
+
+To reproduce the historical benchmark, run the legacy pipeline in a separate working copy:
 
 ```powershell
 python ml/train.py --data-dir 'C:/datasets/ieee-fraud-detection'

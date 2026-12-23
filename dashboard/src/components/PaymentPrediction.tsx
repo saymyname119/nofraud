@@ -32,6 +32,9 @@ function PredictionDetails({ prediction }: { prediction: PredictionResult }) {
         <span className="text-muted text-sm">Suggested action</span>
         <span className={`badge ${actionStyles[prediction.suggested_action]}`}>{prediction.suggested_action}</span>
       </div>
+      {prediction.velocity_review_applied && (
+        <p className="text-sm">Recent payment activity triggered verification.</p>
+      )}
       <ul aria-label="Model reason codes" className="prediction-reasons">
         {prediction.reasons.map((reason) => (
           <li className="badge neutral" key={reason} title={reason}>{reasonLabels[reason] ?? reason}</li>
@@ -90,7 +93,7 @@ export function PaymentPrediction() {
       </summary>
       <div className="prediction-content">
         <p id="prediction-help">
-          Check a payment with no history or compare the same payment across three sample histories.
+          Compare the same payment across three sample histories. Recent activity can trigger verification independently of the model estimate.
         </p>
         <form onSubmit={submit} aria-describedby="prediction-help" onChange={() => {
           setResult(null);

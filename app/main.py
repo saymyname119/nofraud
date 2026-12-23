@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import dashboard, predictions, webhooks
 from app.database import init_db
-from app.config import get_model_cfg, get_settings, get_verify_threshold_ratio
+from app.config import get_model_cfg, get_settings, get_velocity_review_limit, get_verify_threshold_ratio
 from app.scoring.model import init_model
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,7 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting AegisPay API...")
     get_verify_threshold_ratio()
+    get_velocity_review_limit()
     model = get_model_cfg()
     init_model(ROOT / model["artifact_path"], ROOT / model["version_path"])
     await init_db()

@@ -2,7 +2,8 @@
 app/velocity.py — SQLite-based velocity feature store (MVP).
 
 Computes velocity counts for a given payment by querying the VelocityRecord table.
-The windows match the features the deployed model was trained to receive.
+The review policy uses counts from this store. IEEE-CIS counters have separate
+definitions and are only used by the historical offline benchmark.
 
 Features computed (matching FEATURE_COLUMNS in features.py):
   count_tx_5min, count_tx_1hr, count_tx_24hr   — by email

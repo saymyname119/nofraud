@@ -8,7 +8,7 @@ from typing import Annotated, Literal, NamedTuple
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.decision.cost import Action, select_action
+from app.decision.cost import Action, apply_velocity_review, select_action
 from app.scoring.pipeline import score_payment
 from app.scoring.reason_codes import ReasonCode
 
@@ -89,6 +89,7 @@ class PredictionResult(BaseModel):
     reasons: list[ReasonCode]
     model_version: str
     suggested_action: Action
+    velocity_review_applied: bool
 
 
 class HistoryPrediction(BaseModel):
@@ -113,12 +114,14 @@ async def _predict(
         payment["card"] = {"network": details.card_network, "type": details.card_type}
 
     score = await score_payment(payment, velocity, scored_at=scored_at)
-    action, _ = select_action(score.p, float(details.amount_inr))
+    model_action, _ = select_action(score.p, float(details.amount_inr))
+    action, velocity_review = apply_velocity_review(model_action, velocity)
     return PredictionResult(
         p_fraud=score.p,
         reasons=score.reasons,
         model_version=score.model_version,
         suggested_action=action,
+        velocity_review_applied=velocity_review,
     )
 
 

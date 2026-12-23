@@ -96,6 +96,13 @@ def get_model_cfg() -> dict:
     return load_config()["model"]
 
 
+def get_velocity_review_limit() -> int | None:
+    value = load_config().get("velocity_review", {}).get("prior_payments_5min")
+    if value is not None and (type(value) is not int or value < 1):
+        raise ValueError("velocity_review.prior_payments_5min must be a positive integer")
+    return value
+
+
 def get_audit_cfg() -> dict:
     return load_config()["audit"]
 
