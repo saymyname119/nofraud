@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { predictPayment } from '../api';
-import type { PredictionResult } from '../api';
+import { comparePaymentHistories, predictPayment } from '../api';
+import type { HistoryPrediction, PredictionResult } from '../api';
 
 const reasonLabels: Record<string, string> = {
   VELOCITY_HIGH: 'Recent payment activity',
@@ -19,34 +19,66 @@ function optionalValue(fields: FormData, name: string) {
   return String(fields.get(name) ?? '').trim() || undefined;
 }
 
+function PredictionDetails({ prediction }: { prediction: PredictionResult }) {
+  return (
+    <div className="prediction-details">
+      <div>
+        <span className="text-muted text-sm">Estimated fraud probability</span>
+        <div className="text-2xl font-semibold">
+          {prediction.p_fraud.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 2 })}
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="text-muted text-sm">Suggested action</span>
+        <span className={`badge ${actionStyles[prediction.suggested_action]}`}>{prediction.suggested_action}</span>
+      </div>
+      <ul aria-label="Model reason codes" className="prediction-reasons">
+        {prediction.reasons.map((reason) => (
+          <li className="badge neutral" key={reason} title={reason}>{reasonLabels[reason] ?? reason}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+type Preview =
+  | { mode: 'single'; prediction: PredictionResult }
+  | { mode: 'compare'; histories: HistoryPrediction[] };
+
 export function PaymentPrediction() {
   const [method, setMethod] = useState('card');
-  const [result, setResult] = useState<PredictionResult | null>(null);
+  const [result, setResult] = useState<Preview | null>(null);
   const [error, setError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pending, setPending] = useState<Preview['mode'] | null>(null);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    setIsSubmitting(true);
+    const compare = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'compare';
+    setPending(compare ? 'compare' : 'single');
     setResult(null);
     setError('');
     try {
-      setResult(await predictPayment({
+      const payment = {
         amount_inr: String(fields.get('amount_inr')),
         method,
         card_network: optionalValue(fields, 'card_network'),
         card_type: optionalValue(fields, 'card_type'),
         email_domain: optionalValue(fields, 'email_domain'),
         device: optionalValue(fields, 'device'),
-      }));
+      };
+      if (compare) {
+        setResult({ mode: 'compare', histories: await comparePaymentHistories(payment) });
+      } else {
+        setResult({ mode: 'single', prediction: await predictPayment(payment) });
+      }
     } catch (err) {
       const message = err instanceof Error && !(err instanceof TypeError)
         ? err.message
         : 'Could not reach the model. Try again.';
       setError(message);
     } finally {
-      setIsSubmitting(false);
+      setPending(null);
     }
   }
 
@@ -58,13 +90,13 @@ export function PaymentPrediction() {
       </summary>
       <div className="prediction-content">
         <p id="prediction-help">
-          Enter payment details to see a model estimate. Each preview runs in memory with an empty payment history.
+          Check a payment with no history or compare the same payment across three sample histories.
         </p>
         <form onSubmit={submit} aria-describedby="prediction-help" onChange={() => {
           setResult(null);
           setError('');
         }}>
-          <fieldset className="prediction-fields" disabled={isSubmitting}>
+          <fieldset className="prediction-fields" disabled={pending !== null}>
             <label>
               Amount (₹)
               <input name="amount_inr" type="number" inputMode="decimal" step="0.01" min="0.01"
@@ -120,30 +152,46 @@ export function PaymentPrediction() {
               </select>
             </label>
           </fieldset>
-          <button className="prediction-submit" type="submit" disabled={isSubmitting}>
-            {isSubmitting ? 'Scoring payment…' : 'Check prediction'}
-          </button>
+          <div className="prediction-actions">
+            <button className="prediction-submit" type="submit" disabled={pending !== null}>
+              {pending === 'single' ? 'Scoring payment…' : 'Check prediction'}
+            </button>
+            <button className="prediction-submit prediction-submit-secondary" type="submit"
+              value="compare" disabled={pending !== null}>
+              {pending === 'compare' ? 'Comparing…' : 'Compare sample histories'}
+            </button>
+          </div>
         </form>
         {error && <p className="prediction-error" role="alert">{error}</p>}
         <div role="status">
-          {result && (
+          {result?.mode === 'single' && (
             <div className="prediction-result">
-              <div>
-                <span className="text-muted text-sm">Estimated fraud probability</span>
-                <div className="text-2xl font-semibold">
-                  {result.p_fraud.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 2 })}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-muted text-sm">Suggested action</span>
-                <span className={`badge ${actionStyles[result.suggested_action]}`}>{result.suggested_action}</span>
-              </div>
-              <ul aria-label="Model reason codes" className="prediction-reasons">
-                {result.reasons.map((reason) => (
-                  <li className="badge neutral" key={reason} title={reason}>{reasonLabels[reason] ?? reason}</li>
+              <PredictionDetails prediction={result.prediction} />
+              <p className="text-xs text-muted">Model {result.prediction.model_version}</p>
+            </div>
+          )}
+          {result?.mode === 'compare' && (
+            <div className="prediction-result">
+              <h2 className="text-lg font-semibold">Sample history comparison</h2>
+              <div className="prediction-comparison">
+                {result.histories.map((history) => (
+                  <article className="prediction-history" key={history.name}>
+                    <h3 className="font-semibold">{history.name}</h3>
+                    <p className="text-muted text-sm">
+                      {history.past_payments} prior payments · {history.payments_last_five_minutes} in the last 5 minutes
+                    </p>
+                    {history.average_payment_inr !== null && (
+                      <p className="text-muted text-sm">
+                        Average payment {history.average_payment_inr.toLocaleString('en-IN', {
+                          style: 'currency', currency: 'INR',
+                        })}
+                      </p>
+                    )}
+                    <PredictionDetails prediction={history.prediction} />
+                  </article>
                 ))}
-              </ul>
-              <p className="text-xs text-muted">Model {result.model_version}</p>
+              </div>
+              <p className="text-xs text-muted">Model {result.histories[0]?.prediction.model_version}</p>
             </div>
           )}
         </div>

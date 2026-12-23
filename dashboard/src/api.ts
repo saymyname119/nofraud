@@ -55,8 +55,16 @@ export interface PredictionResult {
   suggested_action: 'CAPTURE' | 'VERIFY' | 'HOLD';
 }
 
-export async function predictPayment(input: PredictionInput): Promise<PredictionResult> {
-  const response = await fetch('/api/v1/predictions', {
+export interface HistoryPrediction {
+  name: string;
+  past_payments: number;
+  payments_last_five_minutes: number;
+  average_payment_inr: number | null;
+  prediction: PredictionResult;
+}
+
+async function requestPrediction<T>(path: string, input: PredictionInput): Promise<T> {
+  const response = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
@@ -68,6 +76,14 @@ export async function predictPayment(input: PredictionInput): Promise<Prediction
     throw new Error('The model could not score this payment. Try again.');
   }
   return response.json();
+}
+
+export function predictPayment(input: PredictionInput): Promise<PredictionResult> {
+  return requestPrediction('/api/v1/predictions', input);
+}
+
+export function comparePaymentHistories(input: PredictionInput): Promise<HistoryPrediction[]> {
+  return requestPrediction('/api/v1/predictions/compare', input);
 }
 
 export async function fetchPayments(signal?: AbortSignal): Promise<PaymentDecision[]> {

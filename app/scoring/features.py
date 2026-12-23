@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
@@ -218,6 +219,7 @@ def build_feature_vector(
     card4_encoder: dict[str, int] | None = None,
     card6_encoder: dict[str, int] | None = None,
     device_type_encoder: dict[str, int] | None = None,
+    scored_at: datetime | None = None,
 ) -> FeatureVector:
     """
     Convert a Razorpay payment.authorized webhook payload + velocity counts
@@ -233,8 +235,6 @@ def build_feature_vector(
         email_domain_encoder: domain→int map from training artifact
         device_info_encoder: device_info→int map from training artifact
     """
-    import datetime
-
     notes = payment.get("notes") or {}
     amount_paise = int(payment.get("amount", 0))
     amount = amount_paise / 100.0  # Razorpay amounts are in paise
@@ -263,7 +263,7 @@ def build_feature_vector(
         device_type_str = "tablet"
 
     # Time features
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = scored_at or datetime.now(timezone.utc)
     hour = now.hour
     dow = now.weekday()  # 0=Monday
     is_weekend = 1.0 if dow >= 5 else 0.0

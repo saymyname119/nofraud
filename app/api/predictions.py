@@ -1,7 +1,9 @@
 """Read-only previews of the fraud model for user-entered payments."""
 
+from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Annotated, Literal
+from statistics import fmean
+from typing import Annotated, Literal, NamedTuple
 
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +13,58 @@ from app.scoring.pipeline import score_payment
 from app.scoring.reason_codes import ReasonCode
 
 router = APIRouter()
+MINUTES_PER_DAY = 24 * 60
+
+
+class SamplePayment(NamedTuple):
+    amount_inr: int
+    minutes_ago: float
+
+
+SAMPLE_HISTORIES: tuple[tuple[str, tuple[SamplePayment, ...]], ...] = (
+    ("No history", ()),
+    ("Steady customer", (
+        SamplePayment(620, 2 * MINUTES_PER_DAY),
+        SamplePayment(485, 5 * MINUTES_PER_DAY),
+        SamplePayment(780, 7 * MINUTES_PER_DAY),
+        SamplePayment(550, 14 * MINUTES_PER_DAY),
+    )),
+    ("Recent payment burst", (
+        SamplePayment(420, 0.4),
+        SamplePayment(500, 0.95),
+        SamplePayment(475, 1.4),
+        SamplePayment(580, 2.05),
+        SamplePayment(540, 3.1),
+        SamplePayment(460, 4.25),
+    )),
+)
+
+
+def _history_velocity(
+    payments: tuple[SamplePayment, ...], amount_inr: float, is_card: bool
+) -> tuple[dict[str, float], float | None]:
+    """Compute velocity for one synthetic customer using a single card for card payments."""
+    if not payments:
+        return {}, None
+
+    ages = [payment.minutes_ago for payment in payments]
+    recent_5m = sum(age <= 5 for age in ages)
+    recent_1h = sum(age <= 60 for age in ages)
+    recent_24h = sum(age <= MINUTES_PER_DAY for age in ages)
+    average = fmean(payment.amount_inr for payment in payments)
+    recent_card_count = int(is_card and recent_24h > 0)
+    return {
+        "count_tx_5min": recent_5m,
+        "count_tx_1hr": recent_1h,
+        "count_tx_24hr": recent_24h,
+        "count_card_5min": recent_5m if is_card else 0,
+        "count_card_1hr": recent_1h if is_card else 0,
+        "amount_vs_avg": amount_inr / average,
+        "unique_emails_card": recent_card_count,
+        "unique_cards_email": recent_card_count,
+        "days_since_last": min(ages) / MINUTES_PER_DAY,
+        "days_since_first": max(ages) / MINUTES_PER_DAY,
+    }, average
 
 
 class PredictionInput(BaseModel):
@@ -37,9 +91,17 @@ class PredictionResult(BaseModel):
     suggested_action: Action
 
 
-@router.post("", response_model=PredictionResult)
-async def predict_payment(details: PredictionInput) -> PredictionResult:
-    """Score a standalone payment with zero recorded history and no gateway calls."""
+class HistoryPrediction(BaseModel):
+    name: str
+    past_payments: int
+    payments_last_five_minutes: int
+    average_payment_inr: float | None
+    prediction: PredictionResult
+
+
+async def _predict(
+    details: PredictionInput, velocity: dict[str, float], scored_at: datetime
+) -> PredictionResult:
     payment = {
         "amount": int(details.amount_inr * 100),
         "method": details.method,
@@ -50,7 +112,7 @@ async def predict_payment(details: PredictionInput) -> PredictionResult:
     if details.method == "card":
         payment["card"] = {"network": details.card_network, "type": details.card_type}
 
-    score = await score_payment(payment, velocity={})
+    score = await score_payment(payment, velocity, scored_at=scored_at)
     action, _ = select_action(score.p, float(details.amount_inr))
     return PredictionResult(
         p_fraud=score.p,
@@ -58,3 +120,27 @@ async def predict_payment(details: PredictionInput) -> PredictionResult:
         model_version=score.model_version,
         suggested_action=action,
     )
+
+
+@router.post("", response_model=PredictionResult)
+async def predict_payment(details: PredictionInput) -> PredictionResult:
+    """Score a standalone payment with zero recorded history and no gateway calls."""
+    return await _predict(details, {}, datetime.now(timezone.utc))
+
+
+@router.post("/compare", response_model=list[HistoryPrediction])
+async def compare_histories(details: PredictionInput) -> list[HistoryPrediction]:
+    """Score the same payment at one instant against fixed synthetic histories."""
+    scored_at = datetime.now(timezone.utc)
+    amount = float(details.amount_inr)
+    comparisons = []
+    for name, payments in SAMPLE_HISTORIES:
+        velocity, average = _history_velocity(payments, amount, details.method == "card")
+        comparisons.append(HistoryPrediction(
+            name=name,
+            past_payments=len(payments),
+            payments_last_five_minutes=int(velocity.get("count_tx_5min", 0)),
+            average_payment_inr=average,
+            prediction=await _predict(details, velocity, scored_at),
+        ))
+    return comparisons
