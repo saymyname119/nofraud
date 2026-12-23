@@ -4,9 +4,10 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import func, select
 
-from app.audit.models import AuditRecord, DecisionCache, VelocityRecord
+from app.audit.models import AuditRecord, CardHistoryRecord, DecisionCache, VelocityRecord
 from app.decision.cost import select_action
 from app.scoring.model import get_model
+from app.scoring.history import HISTORY_5MIN, HISTORY_24HR, HISTORY_RATIO
 from app.scoring.pipeline import score_payment
 
 
@@ -27,12 +28,12 @@ async def test_prediction_uses_bundled_model_without_payment_side_effects(client
     assert result["model_version"] == get_model().version
     assert result["suggested_action"] == select_action(result["p_fraud"], 499.25)[0]
     execute.assert_not_called()
-    for table in (AuditRecord, DecisionCache, VelocityRecord):
+    for table in (AuditRecord, CardHistoryRecord, DecisionCache, VelocityRecord):
         assert await db_session.scalar(select(func.count()).select_from(table)) == 0
 
 
 @pytest.mark.parametrize("method", ["card", "upi"])
-async def test_history_comparison_changes_only_velocity(client, db_session, method):
+async def test_history_comparison_keeps_payment_fixed(client, db_session, method):
     instant = datetime(2026, 8, 25, 12, tzinfo=timezone.utc)
     with (
         patch("app.api.predictions.datetime", wraps=datetime) as clock,
@@ -42,6 +43,7 @@ async def test_history_comparison_changes_only_velocity(client, db_session, meth
         clock.now.return_value = instant
         response = await client.post("/api/v1/predictions/compare", json={
             "amount_inr": "499.25", "method": method, "device": "Android",
+            "card_network": "visa", "card_type": "debit",
         })
 
     assert response.status_code == 200
@@ -65,12 +67,21 @@ async def test_history_comparison_changes_only_velocity(client, db_session, meth
         assert 0 <= result["prediction"]["p_fraud"] <= 1
         assert result["prediction"]["model_version"] == get_model().version
     predictions = [result["prediction"] for result in results]
-    assert len({prediction["p_fraud"] for prediction in predictions}) == 1
-    assert [prediction["velocity_review_applied"] for prediction in predictions] == [False, False, True]
-    assert predictions[-1]["suggested_action"] == "VERIFY"
+    scores = [prediction["p_fraud"] for prediction in predictions]
+    if method == "card":
+        assert steady[HISTORY_24HR] == 1
+        assert steady[HISTORY_RATIO] == pytest.approx(499.25 / 620)
+        assert burst[HISTORY_5MIN] == 6
+        assert len(set(scores)) == 3
+        assert predictions[-1]["suggested_action"] in {"VERIFY", "HOLD"}
+    else:
+        assert HISTORY_24HR not in steady
+        assert len(set(scores)) == 1
+        assert predictions[-1]["velocity_review_applied"] is True
+        assert predictions[-1]["suggested_action"] == "VERIFY"
 
     execute.assert_not_called()
-    for table in (AuditRecord, DecisionCache, VelocityRecord):
+    for table in (AuditRecord, CardHistoryRecord, DecisionCache, VelocityRecord):
         assert await db_session.scalar(select(func.count()).select_from(table)) == 0
 
 

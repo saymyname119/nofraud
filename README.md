@@ -19,7 +19,7 @@ Customer Pays → Razorpay Authorizes (Funds reserved, NOT captured)
 ```
 
 1. **Reversible Hold**: Orders use Razorpay's delayed capture (`payment_capture = 0`). The money is reserved, but not settled.
-2. **Explainable scoring**: The serving model uses IEEE-CIS fields that also exist in the app, including card type, card network, email domain, and device type. Calibrated XGBoost scores include **SHAP reason codes**. A configurable recent-activity rule can require verification independently.
+2. **Explainable scoring**: The model uses card details, email domain, device type, and recent card payment history. Calibrated XGBoost scores include **SHAP reason codes**. A configurable recent-activity rule can require verification independently.
 3. **Amount-Aware Thresholds**: A ₹100 payment needs near-certainty to pause; a ₹50,000 payment faces stricter scrutiny.
 4. **Tamper-Evident Audit Trail**: Every decision is logged into an append-only SHA-256 hash chain.
 5. **Live Merchant Dashboard**: Real-time event streaming (SSE) showing transactions, reason breakdowns, and audit integrity.
@@ -113,10 +113,12 @@ Key tunables live in [`config.yaml`](config.yaml):
 | `thresholds.amount_buckets` | Amount-tiered risk cutoffs | Configured |
 | `thresholds.verify_threshold_ratio` | Multiplier applied to each HOLD cutoff to determine when VERIFY starts | `0.6` |
 | `circuit_breaker.hold_rate_threshold` | Max hold percentage before fail-open safety trips | `0.05` (5%) |
-| `model.artifact_path`, `model.version_path` | Model and manifest paths, relative to the repository root or absolute | `ml/artifact/serving/model.pkl`, `ml/artifact/serving/version.json` |
+| `model.artifact_path`, `model.version_path` | Model and manifest paths, relative to the repository root or absolute | `ml/artifact/history/model.pkl`, `ml/artifact/history/version.json` |
 | `velocity_review.prior_payments_5min` | Prior payments by the same customer that can send a capture decision to verification | `5` |
 
-The serving model estimates risk from the payment details. The review policy uses a five-minute window of prior customer payments to request verification when needed. The dashboard reports recorded decision counts and amounts from the last 24 hours. See [evaluation results](RESULTS.md) for the benchmark and serving model metrics.
+The default model uses counts over the previous 5 minutes, 1 hour, and 24 hours, plus the current amount relative to the previous 24-hour mean. For card authorizations, the server links earlier records by Razorpay card ID and currency. History starts accumulating as authorizations arrive with a card ID. The review policy separately uses a five-minute window of prior customer payments. See [evaluation results](RESULTS.md) for the training data and held-out metrics.
+
+In **Try a payment**, select **Card** and **Compare sample histories** to score the same payment with three example histories. Other payment methods currently use the model's no-card-history defaults.
 
 ---
 

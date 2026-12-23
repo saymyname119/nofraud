@@ -27,8 +27,8 @@ compliance:
   allowlisted_emails: []
   sanctioned_keywords: []
 model:
-  artifact_path: ml/artifact/serving/model.pkl
-  version_path: ml/artifact/serving/version.json
+  artifact_path: ml/artifact/history/model.pkl
+  version_path: ml/artifact/history/version.json
 velocity_review:
   prior_payments_5min: 5
 step_up:

@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from app.scoring.features import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, FeatureVector
+from app.scoring.features import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, SUPPORTED_MODEL_COLUMNS, FeatureVector
 from app.scoring.reason_codes import ReasonCode, shap_values_to_reasons
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ class FraudModel:
         artifact = self._artifact_path.read_bytes()
         self._model = pickle.loads(artifact)
         self._feature_columns = tuple(self._model.get("feature_columns", FEATURE_COLUMNS))
-        if not self._feature_columns or not set(self._feature_columns) <= set(FEATURE_COLUMNS):
+        if not self._feature_columns or not set(self._feature_columns) <= set(SUPPORTED_MODEL_COLUMNS):
             raise ValueError("Model artifact has unsupported feature columns")
         embedded_version = self._model.get("version")
         self._version = embedded_version or "unknown"

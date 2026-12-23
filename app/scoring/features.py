@@ -15,8 +15,8 @@ IEEE-CIS → Razorpay field mapping (spec §6.2):
   C1–C14           → velocity count features (self-computed)
   D1–D15           → time-delta features (time since last tx)
 
-The C and D aliases are retained for the historical benchmark. The serving
-artifact uses the shared field list and leaves recent activity to policy.
+The C and D aliases are retained for the historical benchmark. The default
+model uses shared payment fields and separately defined card-history columns.
 """
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
+
+from app.scoring.history import HISTORY_COLUMNS, HISTORY_DEFAULTS
 
 # ── Feature name constants ────────────────────────────────────────────────────
 # These are the ONLY feature names used anywhere. Never reference string literals
@@ -168,6 +170,11 @@ class FeatureVector:
     dow_sin: float = 0.0           # sin(2π × D4 / 7)
     dow_cos: float = 1.0           # cos(2π × D4 / 7)
 
+    instrument_payments_5min: float = 0.0
+    instrument_payments_1hr: float = 0.0
+    instrument_payments_24hr: float = 0.0
+    instrument_amount_vs_24hr_mean: float = 1.0
+
     def to_array(self, columns: Sequence[str] = FEATURE_COLUMNS) -> list[float]:
         """Return feature values in the requested model order."""
         return [getattr(self, col) for col in columns]
@@ -190,9 +197,11 @@ DEVICE_TYPE_CODES = {"desktop": 0, "mobile": 1, "tablet": 2}
 
 UNKNOWN_CODE = -1  # sentinel for unseen categories
 
-# The Kaggle benchmark's anonymized counters and time offsets have different
-# meanings from live velocity. Only these shared fields feed the serving model.
+# Raw Kaggle counters remain in the historical benchmark. The history model
+# uses comparable fields and counts built from earlier events.
 SERVING_FEATURE_COLUMNS = [FEAT_CARD4, FEAT_CARD6, FEAT_EMAIL_DOMAIN, FEAT_DEVICE_TYPE, FEAT_IS_DISPOSABLE_EMAIL]
+HISTORY_MODEL_COLUMNS = [*SERVING_FEATURE_COLUMNS, *HISTORY_COLUMNS]
+SUPPORTED_MODEL_COLUMNS = [*FEATURE_COLUMNS, *HISTORY_COLUMNS]
 
 
 def encode_categorical(value: str | None, mapping: dict[str, int]) -> int:
@@ -314,4 +323,5 @@ def build_feature_vector(
         hour_cos=math.cos(2 * math.pi * hour / 24),
         dow_sin=math.sin(2 * math.pi * dow / 7),
         dow_cos=math.cos(2 * math.pi * dow / 7),
+        **{column: float(velocity.get(column, default)) for column, default in HISTORY_DEFAULTS.items()},
     )

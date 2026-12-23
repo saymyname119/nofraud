@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.decision.cost import Action, apply_velocity_review, select_action
+from app.scoring.history import HISTORY_5MIN, HISTORY_1HR, HISTORY_24HR, HISTORY_WINDOWS, card_history_features
 from app.scoring.pipeline import score_payment
 from app.scoring.reason_codes import ReasonCode
 
@@ -24,7 +25,7 @@ class SamplePayment(NamedTuple):
 SAMPLE_HISTORIES: tuple[tuple[str, tuple[SamplePayment, ...]], ...] = (
     ("No history", ()),
     ("Steady customer", (
-        SamplePayment(620, 2 * MINUTES_PER_DAY),
+        SamplePayment(620, 8 * 60),
         SamplePayment(485, 5 * MINUTES_PER_DAY),
         SamplePayment(780, 7 * MINUTES_PER_DAY),
         SamplePayment(550, 14 * MINUTES_PER_DAY),
@@ -53,6 +54,21 @@ def _history_velocity(
     recent_24h = sum(age <= MINUTES_PER_DAY for age in ages)
     average = fmean(payment.amount_inr for payment in payments)
     recent_card_count = int(is_card and recent_24h > 0)
+    card_history = {}
+    if is_card:
+        counts = {
+            feature: sum(0 < age * 60 <= seconds for age in ages)
+            for feature, seconds in HISTORY_WINDOWS.items()
+        }
+        recent_amounts = [
+            payment.amount_inr for payment in payments
+            if 0 < payment.minutes_ago * 60 <= HISTORY_WINDOWS[HISTORY_24HR]
+        ]
+        card_history = card_history_features(
+            (counts[HISTORY_5MIN], counts[HISTORY_1HR], counts[HISTORY_24HR]),
+            amount_inr,
+            fmean(recent_amounts) if recent_amounts else None,
+        )
     return {
         "count_tx_5min": recent_5m,
         "count_tx_1hr": recent_1h,
@@ -64,6 +80,7 @@ def _history_velocity(
         "unique_cards_email": recent_card_count,
         "days_since_last": min(ages) / MINUTES_PER_DAY,
         "days_since_first": max(ages) / MINUTES_PER_DAY,
+        **card_history,
     }, average
 
 

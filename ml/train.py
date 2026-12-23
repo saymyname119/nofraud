@@ -179,7 +179,8 @@ def generate_synthetic_data(n_samples: int = 5000, seed: int = 42) -> pd.DataFra
 
 
 def load_data(
-    fast: bool = False, force_synthetic: bool = False, data_dir: Path | None = None
+    fast: bool = False, force_synthetic: bool = False, data_dir: Path | None = None,
+    *, extra_transaction_columns: tuple[str, ...] = (),
 ) -> pd.DataFrame:
     """
     Load IEEE-CIS train_transaction.csv (+ train_identity.csv joined on TransactionID).
@@ -214,7 +215,8 @@ def load_data(
     ]
 
     logger.info(f"Reading {tx_path.name} (this may take ~30s)...")
-    tx = pd.read_csv(tx_path, usecols=lambda c: c in tx_cols or c == "TransactionID")
+    included = set(tx_cols).union(extra_transaction_columns)
+    tx = pd.read_csv(tx_path, usecols=included.__contains__)
 
     # Join identity for device info
     id_cols = ["TransactionID", "DeviceType", "DeviceInfo"]

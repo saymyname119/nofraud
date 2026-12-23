@@ -8,12 +8,15 @@ import hashlib
 import json
 from httpx import AsyncClient
 from unittest.mock import patch
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 
 from app.audit.log import get_all_records
-from app.audit.models import DecisionCache, VelocityRecord
+from app.audit.models import CardHistoryRecord, DecisionCache, VelocityRecord
 from app.config import get_settings
+from app.decision.circuit_breaker import CircuitBreaker
+from app.scoring.history import HISTORY_5MIN, HISTORY_24HR, HISTORY_RATIO
 from app.scoring.pipeline import score_payment
+from app.velocity import compute_velocity
 
 def sign_payload(payload: dict) -> str:
     secret = get_settings().razorpay_webhook_secret.encode()
@@ -105,6 +108,46 @@ async def test_webhook_requests_verification_for_a_recent_burst(client, db_sessi
     assert "VELOCITY_HIGH" in decided["reasons"]
     assert action["action_status"] == "SUCCESS"
     assert action["razorpay_response"]["mock"] is True
+
+
+async def test_webhook_scores_earlier_payments_on_same_card(client, db_session, monkeypatch):
+    monkeypatch.setattr("app.action.razorpay_client.is_razorpay_mock", lambda: True)
+    breaker = CircuitBreaker()
+    monkeypatch.setattr("app.decision.engine.get_breaker", lambda: breaker)
+    timestamp = int(datetime.now(timezone.utc).timestamp())
+    payment = {
+        "amount": 49925,
+        "method": "card",
+        "currency": "INR",
+        "card_id": "card_same",
+        "card": {"last4": "1234", "network": "visa", "type": "debit"},
+        "user_agent": "Android",
+    }
+    for index, amount in enumerate((42000, 50000, 47500, 58000, 54000, 46000)):
+        earlier = authorization({
+            **payment, "id": f"pay_history_{index}", "amount": amount,
+            "created_at": timestamp - 30 * (index + 1),
+        })
+        assert (await send_authorization(client, earlier)).status_code == 200
+
+    recent = {**payment, "id": "pay_same_card", "created_at": timestamp}
+    isolated = {**recent, "id": "pay_different_card", "card_id": "card_other"}
+    for entity in (recent, isolated):
+        assert (await send_authorization(client, authorization(entity))).status_code == 200
+    replay = await send_authorization(client, authorization(recent))
+    assert replay.json()["cached"] is True
+    assert len((await db_session.scalars(select(CardHistoryRecord))).all()) == 8
+    records = {
+        record["payment_id"]: record for record in await get_all_records(db_session)
+        if record["record_type"] == "DECIDED"
+    }
+    assert records["pay_same_card"]["p_fraud"] != records["pay_different_card"]["p_fraud"]
+
+    same_instant = await compute_velocity(db_session, recent, received_at=timestamp)
+    other_currency = await compute_velocity(db_session, {**recent, "currency": "USD"}, received_at=timestamp)
+    assert same_instant[HISTORY_5MIN] == 6
+    assert same_instant[HISTORY_RATIO] == pytest.approx(49925 / (297500 / 6))
+    assert other_currency[HISTORY_24HR] == 0
 
 
 @pytest.mark.parametrize(

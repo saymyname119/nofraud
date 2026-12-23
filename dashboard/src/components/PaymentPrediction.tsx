@@ -93,7 +93,9 @@ export function PaymentPrediction() {
       </summary>
       <div className="prediction-content">
         <p id="prediction-help">
-          Compare the same payment across three sample histories. Recent activity can trigger verification independently of the model estimate.
+          {method === 'card'
+            ? 'Compare the same card payment across three sample histories. Recent card activity can change the fraud score.'
+            : 'Sample history can affect the suggested action for this method. Select Card to see how history affects the fraud score.'}
         </p>
         <form onSubmit={submit} aria-describedby="prediction-help" onChange={() => {
           setResult(null);

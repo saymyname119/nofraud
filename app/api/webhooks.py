@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -110,6 +111,7 @@ async def razorpay_webhook(
         payment_id = AuthorizedPayment.model_validate(payment).id
     except (KeyError, TypeError, ValidationError):
         raise HTTPException(status_code=400, detail="Invalid authorized payment")
+    received_at = int(datetime.now(timezone.utc).timestamp())
 
     # Lock before reading the cache or the chain head, so simultaneous
     # deliveries cannot execute twice or fork the audit chain.
@@ -122,7 +124,7 @@ async def razorpay_webhook(
         return {"status": "ok", "tx_id": existing_tx_id, "cached": True}
 
     # 2. Velocity Extraction
-    velocity = await compute_velocity(session, payment)
+    velocity = await compute_velocity(session, payment, received_at=received_at)
 
     # 3. Decision Engine (Pure logic)
     decision = await decide(payment, velocity)
@@ -157,7 +159,7 @@ async def razorpay_webhook(
     )
 
     # 7. Update State (Velocity + Idempotency)
-    await record_transaction(session, payment, decision.tx_id)
+    await record_transaction(session, payment, decision.tx_id, received_at=received_at)
     await store_decision(
         session, payment, decision.tx_id, payment_id,
         decision.action, decision.p_fraud, decision.reasons
