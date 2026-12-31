@@ -28,6 +28,8 @@ model:
   version_path: ml/artifact/history/version.json
 velocity_review:
   prior_payments_5min: 5
+  # Experimental review override. Validate merchant outcomes before enabling.
+  enable_gateway: false
 audit:
   genesis_sentinel: '0000000000000000000000000000000000000000000000000000000000000000'
 razorpay:

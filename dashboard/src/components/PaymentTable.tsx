@@ -207,7 +207,7 @@ export function PaymentTable({ payments }: Props) {
                                 {p.layer_verdicts.history_source && (
                                   <div className="payment-detail-field">
                                     <span className="text-muted">History source</span>
-                                    <span>{p.layer_verdicts.history_source === 'redis' ? 'Redis' : 'SQL'}</span>
+                                    <span>{p.layer_verdicts.history_source === 'redis' ? 'Redis + SQL' : 'SQL'}</span>
                                   </div>
                                 )}
                                 <div className="payment-detail-field">

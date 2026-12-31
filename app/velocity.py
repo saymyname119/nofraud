@@ -64,32 +64,32 @@ async def _card_history(
         CardHistoryRecord.card_id == card_id,
         CardHistoryRecord.currency == currency,
         timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_24HR],
-        timestamp < occurred_at,
+        timestamp <= occurred_at,
     )
     counts = None
     if session.info.get("payment_ledger"):
         counts = await read_counts(card_id, currency, occurred_at)
-    if counts is not None:
-        # Redis receives only committed events. A lost update, an eviction or a
-        # late delivery can leave the window incomplete. SQL owns the amounts.
-        day_count, average = (await session.execute(
-            select(func.count(), func.avg(CardHistoryRecord.amount_minor)).where(*prior)
-        )).one()
-        if day_count == counts[2]:
-            session.info["history_source"] = "redis"
-            return card_history_features(counts, int(payment["amount"]), average)
-
-    session.info["history_source"] = "sql"
+    # Same-second authorizations are ordered by the serialized writer for
+    # review only. All model features still exclude the candidate timestamp.
+    earlier = timestamp < occurred_at
     result = await session.execute(
         select(
-            func.count().filter(timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_5MIN]),
-            func.count().filter(timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_1HR]),
-            func.count(),
-            func.avg(CardHistoryRecord.amount_minor),
+            func.count().filter(earlier, timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_5MIN]),
+            func.count().filter(earlier, timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_1HR]),
+            func.count().filter(earlier),
+            func.avg(CardHistoryRecord.amount_minor).filter(earlier),
+            func.count().filter(timestamp == occurred_at),
         ).where(*prior)
     )
-    count_5m, count_1h, count_24h, average = result.one()
-    return card_history_features((count_5m, count_1h, count_24h), int(payment["amount"]), average)
+    count_5m, count_1h, count_24h, average, tied = result.one()
+    sql_counts = (count_5m, count_1h, count_24h)
+    # A matching day total cannot establish that shorter windows are correct.
+    session.info["history_source"] = "redis" if counts == sql_counts else "sql"
+    verified_counts = counts if counts == sql_counts else sql_counts
+    features = card_history_features(verified_counts, int(payment["amount"]), average)
+    if tied:
+        features["review_card_5min"] = count_5m + tied
+    return features
 
 
 async def compute_velocity(
@@ -123,18 +123,20 @@ async def compute_velocity(
         "days_since_first": -1.0,
     }
     if email:
+        # Keep tied observations out of the model and legacy features.
         result = await session.execute(
             select(
-                func.count().filter(timestamp >= five_minutes),
-                func.count().filter(timestamp >= one_hour),
-                func.count().filter(timestamp >= one_day),
-                func.avg(VelocityRecord.amount),
-                func.count(func.distinct(VelocityRecord.card_last4)).filter(timestamp >= one_day),
-                func.min(timestamp),
-                func.max(timestamp),
-            ).where(VelocityRecord.email.in_((_email_key(email), email)), previous)
+                func.count().filter(previous, timestamp >= five_minutes),
+                func.count().filter(previous, timestamp >= one_hour),
+                func.count().filter(previous, timestamp >= one_day),
+                func.avg(VelocityRecord.amount).filter(previous),
+                func.count(func.distinct(VelocityRecord.card_last4)).filter(previous, timestamp >= one_day),
+                func.min(timestamp).filter(previous),
+                func.max(timestamp).filter(previous),
+                func.count().filter(timestamp == now),
+            ).where(VelocityRecord.email.in_((_email_key(email), email)), timestamp <= now)
         )
-        count_5m, count_1h, count_24h, average, cards, first, last = result.one()
+        count_5m, count_1h, count_24h, average, cards, first, last, tied = result.one()
         velocity.update(
             count_tx_5min=count_5m,
             count_tx_1hr=count_1h,
@@ -144,6 +146,9 @@ async def compute_velocity(
             days_since_first=(now - first).total_seconds() / 86400 if first else -1.0,
             days_since_last=(now - last).total_seconds() / 86400 if last else -1.0,
         )
+
+        if has_event_time and tied:
+            velocity["review_email_5min"] = count_5m + tied
 
     if last4:
         result = await session.execute(

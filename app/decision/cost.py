@@ -101,6 +101,8 @@ def apply_velocity_review(action: Action, velocity: dict[str, float]) -> tuple[A
     recent_count = max(
         velocity.get("count_tx_5min", 0),
         velocity.get(HISTORY_5MIN, 0),
+        velocity.get("review_card_5min", 0),
+        velocity.get("review_email_5min", 0),
     )
     if action == "CAPTURE" and limit is not None and recent_count >= limit:
         return "VERIFY", True

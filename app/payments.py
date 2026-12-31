@@ -95,7 +95,9 @@ async def process_authorization(
         )
     await session.commit()
 
-    if decision.scoring_result is not None and not decision.shadow_mode:
+    if not decision.shadow_mode and decision.resolving_layer == "circuit_breaker":
+        await breaker.record(is_hold=None)
+    elif not decision.shadow_mode and decision.scoring_result is not None:
         await breaker.record(is_hold=decision.action == "HOLD")
     key = _card_history_key(payment, received_at)
     if key and session.info.get("payment_ledger"):

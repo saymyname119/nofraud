@@ -26,7 +26,7 @@ class CircuitBreakerStatus:
 
 
 class CircuitBreaker:
-    """Rolling windows of committed, non-shadow model decisions on one event loop."""
+    """Count all live requests reaching the breaker, but only scored holds."""
 
     def __init__(self):
         self._lock = asyncio.Lock()
@@ -74,12 +74,13 @@ class CircuitBreaker:
             decisions_last_minute=len(self._minute),
         )
 
-    async def record(self, is_hold: bool) -> None:
-        """Append one sample after the payment's decision has been committed."""
+    async def record(self, is_hold: bool | None) -> None:
+        """Record committed traffic. None marks a breaker bypass without a score."""
         async with self._lock:
             now = time.monotonic()
-            self._window.append((now, is_hold))
-            self._holds += int(is_hold)
+            if is_hold is not None:
+                self._window.append((now, is_hold))
+                self._holds += int(is_hold)
             self._minute.append(now)
             self._refresh(now)
 

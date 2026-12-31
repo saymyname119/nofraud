@@ -103,9 +103,15 @@ def get_model_cfg() -> dict:
 
 
 def get_velocity_review_limit() -> int | None:
-    value = load_config().get("velocity_review", {}).get("prior_payments_5min")
+    policy = load_config().get("velocity_review", {})
+    value = policy.get("prior_payments_5min")
     if value is not None and (type(value) is not int or value < 1):
         raise ValueError("velocity_review.prior_payments_5min must be a positive integer")
+    enabled = policy.get("enable_gateway", False)
+    if type(enabled) is not bool:
+        raise ValueError("velocity_review.enable_gateway must be a YAML boolean")
+    if not is_razorpay_mock() and not enabled:
+        return None
     return value
 
 

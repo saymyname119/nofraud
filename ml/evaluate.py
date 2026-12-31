@@ -15,7 +15,7 @@ import yaml
 
 from app.config import get_amount_thresholds, get_verify_threshold_ratio
 from app.scoring.features import CATEGORICAL_COLUMNS, HISTORY_MODEL_COLUMNS, FEAT_AMOUNT
-from app.scoring.history import HISTORY_24HR
+from app.scoring.history import HISTORY_5MIN, HISTORY_24HR, HISTORY_RATIO
 from app.scoring.model import load_verified_artifact
 from ml.train import ARTIFACT_DIR, build_features, load_data, time_split, blend_scores
 from ml.train_history import PROXY_COLUMNS, ieee_history_features
@@ -112,6 +112,44 @@ def screening_report(scores, labels, verify_cutoff, hold_cutoff):
         "VERIFY": summary(screened & ~hold),
         "HOLD": summary(hold),
         "combined_review": summary(screened),
+    }
+
+
+def fixed_budget_comparison(features, raw_scores, labels):
+    """Compare ranking policies at identical workload, using row order for remaining ties."""
+    labels = np.asarray(labels)
+    budget = len(labels) // 20
+    recent = features[HISTORY_5MIN].to_numpy()
+    relative = features[HISTORY_RATIO].to_numpy()
+    by_activity = np.argsort(-recent, kind="stable")
+    by_activity_and_amount = np.lexsort((-relative, -recent))
+    by_model = np.argsort(-np.asarray(raw_scores), kind="stable")
+
+    def found(order):
+        return int(labels[order[:budget]].sum())
+
+    return {
+        "review_budget": budget,
+        "five_minute_count_only": found(by_activity),
+        "count_then_amount_ratio": found(by_activity_and_amount),
+        "raw_xgboost": found(by_model),
+        "count_at_boundary": int(recent[by_activity[budget - 1]]) if budget else None,
+        "count_ties_at_boundary": int((recent == recent[by_activity[budget - 1]]).sum()) if budget else 0,
+        "five_or_more_prior": int((recent >= 5).sum()),
+        "fraud_with_five_or_more_prior": int(labels[recent >= 5].sum()),
+    }
+
+
+def card_rule_impact(features, scores, labels, verify_cutoff, limit):
+    """Isolate incremental proxy-card review. Customer email identities are unavailable."""
+    already_screened = np.asarray(scores) >= verify_cutoff
+    burst = features[HISTORY_5MIN].to_numpy() >= limit
+    added = burst & ~already_screened
+    return {
+        "prior_count_limit": limit,
+        "extra_reviews": int(added.sum()),
+        "extra_labeled_fraud": int(np.asarray(labels)[added].sum()),
+        "total_screened": int((already_screened | burst).sum()),
     }
 
 
@@ -254,6 +292,10 @@ def main():
         report["holdout"] = screening_report(scores, labels, verify, hold)
         report["prior_amount_policy"] = prior_amount_policy(scores, labels, test[FEAT_AMOUNT].to_numpy())
         report["prior_proxy_activity_24h"] = int((test[HISTORY_24HR] > 0).sum())
+        raw_scores = artifact["xgb"].predict_proba(test[artifact["feature_columns"]])[:, 1]
+        report["fixed_budget_fraud_found"] = fixed_budget_comparison(test, raw_scores, labels)
+        # Keep the research benchmark fixed even when a merchant changes policy.
+        report["proxy_card_rule_impact"] = card_rule_impact(test, scores, labels, verify, 5)
     print(json.dumps(report, indent=2, allow_nan=False))
     if args.check:
         for metric, value in metrics.items():

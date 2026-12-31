@@ -12,7 +12,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -95,23 +95,22 @@ async def get_stats(session: AsyncSession = Depends(get_session)) -> dict[str, A
         .group_by(AuditRecord.action)
     )
     result = await session.execute(stmt)
-    total_volume = 0.0
+    total_minor = 0
     held_volume = 0.0
     total_decisions = 0
     action_breakdown = {"CAPTURE": 0, "VERIFY": 0, "HOLD": 0, "PASS (shadow)": 0}
 
     for action, count, minor_units in result:
-        volume = int(minor_units) / 100
         total_decisions += count
-        total_volume += volume
+        total_minor += int(minor_units)
         if action in action_breakdown:
             action_breakdown[action] = count
         if action == "HOLD":
-            held_volume = volume
+            held_volume = int(minor_units) / 100
 
     return {
         "period": "24h",
-        "total_volume": round(total_volume, 2),
+        "total_volume": total_minor / 100,
         "held_volume": held_volume,
         "total_decisions": total_decisions,
         "action_breakdown": action_breakdown,
@@ -153,6 +152,12 @@ async def _snapshot(session: AsyncSession, breaker: CircuitBreaker, gateway: str
 
 @router.get("/snapshot")
 async def get_payments_snapshot(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    # The three ledger queries must observe the same committed state. SQLite's
+    # legacy driver does not start a transaction for SELECT automatically.
+    if session.get_bind().dialect.name == "sqlite":
+        await session.execute(text("BEGIN"))
+    else:
+        await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     gateway = "mock" if is_razorpay_mock() else "razorpay"
     return await _snapshot(session, get_breaker(), gateway)
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from app.config import get_compliance_lists, get_config_hash, is_shadow_mode
+from app.config import get_compliance_lists, get_config_hash, get_velocity_review_limit, is_shadow_mode
 from app.decision.circuit_breaker import CircuitBreaker, get_breaker
 from app.decision.cost import Action, apply_velocity_review, select_action
 from app.scoring.model import FraudModel, ScoringResult
@@ -107,7 +107,8 @@ async def decide(
             model_action, costs = select_action(score.p, amount)
             action, review = apply_velocity_review(model_action, velocity)
             verdicts["ml"] = model_action
-            verdicts["velocity_review"] = "VERIFY" if review else "PASS"
+            if get_velocity_review_limit() is not None:
+                verdicts["velocity_review"] = "VERIFY" if review else "PASS"
             layer = "velocity_review" if review else "ml"
             reasons = [reason.value for reason in score.reasons]
             if review and ReasonCode.VELOCITY_HIGH.value not in reasons:

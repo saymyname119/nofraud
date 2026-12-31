@@ -96,6 +96,16 @@ async def verify_signature(request: Request) -> bytes:
     return bytes(body)
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject ambiguous objects even if the provider signed their exact bytes."""
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("Duplicate JSON field")
+        result[name] = value
+    return result
+
+
 @router.post("/razorpay")
 async def razorpay_webhook(
     body: bytes = Depends(verify_signature),
@@ -103,7 +113,7 @@ async def razorpay_webhook(
 ) -> dict[str, Any]:
     """Accept a signed authorization or acknowledge an unrelated event."""
     try:
-        payload = json.loads(body.decode())
+        payload = json.loads(body.decode(), object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError):
         raise HTTPException(status_code=400, detail="Invalid JSON")
 

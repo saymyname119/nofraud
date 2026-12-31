@@ -90,7 +90,8 @@ export function CircuitBreakerPanel({ status }: Props) {
           <p>Opens above {status.hold_rate_threshold.toLocaleString('en-IN', { style: 'percent', maximumFractionDigits: 2 })} holds
             {' '}once {status.minimum_sample} decisions are scored.</p>
           {status.max_decisions_per_minute != null && (
-            <p>Last minute · {status.decisions_last_minute} of {status.max_decisions_per_minute} decisions</p>
+            <p>Last minute · {status.decisions_last_minute} requests to scoring or review.
+              {' '}Opens at {status.max_decisions_per_minute} requests per minute.</p>
           )}
         </div>
       )}

@@ -24,6 +24,14 @@ Offline, an eight-field card and address proxy groups prior transactions. The pr
 
 Explanations use signed TreeSHAP effects from the same XGBoost tree prefix as inference. The code sums effects within each category and lists up to three categories that increased the raw classifier margin. These contributions are measured before probability calibration. A category can reflect a missing value, including a zero history count. The separate customer-velocity rule can request verification even when the model score is low.
 
+## Does the model beat a simple rule?
+
+On the same 88,581 later rows, rank the top 4,429 payments (5% rounded down). Break remaining ties by stable row order. A five-minute proxy-card count alone surfaced **137** labeled frauds. Breaking count ties by higher amount relative to the 24-hour mean surfaced **148**. Ranking by raw XGBoost score surfaced **784**. The count boundary was one earlier payment, shared by 4,925 rows. The tie policy matters. These are two simple baselines, with no claim of optimality.
+
+The five-prior-payment rule merits separate scrutiny. **1,017** rows had at least five earlier proxy-card payments in five minutes. **None** had a fraud label. Adding that rule to score-only screening would have added **1,015** reviews and zero additional labeled frauds, raising total screening from 4,446 to **5,461**. This experiment excludes email identity, equal-time arrivals, the breaker and other policy layers. The result cannot establish performance on merchant traffic. The gateway override now requires explicit opt-in. The mock workflow keeps it available for demonstrations.
+
+Run the default evaluation below and inspect the `fixed_budget_fraud_found` and `proxy_card_rule_impact` sections. The ranking uses raw scores and an exact budget. The policy replay uses calibrated cutoffs.
+
 ## How review thresholds were chosen
 
 The former amount tiers flagged very few labeled cases when applied directly to unconverted source amounts. This motivated a capacity-based experiment. The target rates are engineering assumptions for the demo. The procedure uses only calibration scores and pools all amounts. For each target, it selects the observed score with the closest fraction at or above it. Tied scores receive the same treatment. Equal errors favor fewer flags.
