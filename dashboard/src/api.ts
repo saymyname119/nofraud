@@ -1,12 +1,11 @@
-import { useEffect, useState } from 'react';
-
 export interface PaymentDecision {
   id: number;
   tx_id: string;
   payment_id: string | null;
   timestamp: string;
   amount: number | null;
-  action: 'CAPTURE' | 'VERIFY' | 'HOLD' | 'PASS (shadow)' | string;
+  action: string;
+  action_status: 'SUCCESS' | 'FAILED' | 'SKIPPED' | 'PENDING' | 'UNKNOWN' | 'REVIEW_REQUIRED' | null;
   p_fraud: number | null;
   reasons: string[];
   shadow_mode: boolean;
@@ -35,6 +34,23 @@ export interface BreakerStatus {
   state: 'OPEN' | 'CLOSED';
   hold_rate: number;
   opened_at: number | null;
+  window_size: number;
+  window_seconds: number;
+  minimum_sample: number;
+  hold_rate_threshold: number;
+  reason?: string;
+  decisions_last_minute: number;
+  max_decisions_per_minute: number | null;
+}
+
+export type DashboardMode = 'payments' | 'demo';
+
+export interface DashboardSnapshot {
+  payments: PaymentDecision[];
+  logs: AuditRecord[];
+  stats: CostStats;
+  breaker: BreakerStatus;
+  gateway: 'simulation' | 'mock' | 'razorpay';
 }
 
 const API_BASE = '/api/v1/dashboard';
@@ -76,9 +92,11 @@ async function requestPrediction<T>(
 ): Promise<T> {
   const response = await fetch(path, {
     method: 'POST',
+    signal: AbortSignal.timeout(20_000),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
+  if (response.status === 401) throw new Error('Sign in again to check this payment.');
   if (response.status === 422) {
     const result: { detail?: unknown } | null = await response.json().catch(() => null);
     throw new Error(typeof result?.detail === 'string' ? result.detail : validationMessage);
@@ -105,75 +123,24 @@ export function compareCustomPaymentHistory(payment: PredictionInput, history: P
   );
 }
 
-export async function fetchPayments(signal?: AbortSignal): Promise<PaymentDecision[]> {
-  const res = await fetch(`${API_BASE}/payments`, { signal });
-  if (!res.ok) throw new Error('Failed to fetch payments');
-  const data = await res.json();
-  return data.payments;
+export async function fetchDashboard(mode: DashboardMode, signal: AbortSignal): Promise<DashboardSnapshot> {
+  const route = mode === 'demo' ? 'demo' : 'snapshot';
+  const res = await fetch(`${API_BASE}/${route}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error('Failed to fetch dashboard');
+  return res.json();
 }
 
-export async function fetchAuditLog(signal?: AbortSignal): Promise<AuditRecord[]> {
-  const res = await fetch(`${API_BASE}/audit`, { signal });
-  if (!res.ok) throw new Error('Failed to fetch audit log');
-  const data = await res.json();
-  return data.logs;
-}
-
-export async function fetchStats(signal?: AbortSignal): Promise<CostStats> {
-  const res = await fetch(`${API_BASE}/stats`, { signal });
-  if (!res.ok) throw new Error('Failed to fetch stats');
-  return await res.json();
-}
-
-export async function fetchBreakerStatus(): Promise<BreakerStatus> {
-  const res = await fetch(`${API_BASE}/breaker`);
-  if (!res.ok) throw new Error('Failed to fetch breaker status');
-  return await res.json();
-}
-
-/**
- * Custom hook to listen to the SSE stream.
- * Uses addEventListener for named events (the backend sends "event: new_payment").
- * Automatically reconnects on drop.
- */
-export function useSSE(endpoint: string = `${API_BASE}/events`) {
-  const [lastEventId, setLastEventId] = useState<string | null>(null);
-
-  useEffect(() => {
-    let eventSource: EventSource;
-    let retryTimeout: ReturnType<typeof setTimeout>;
-
-    const connect = () => {
-      eventSource = new EventSource(endpoint);
-      eventSource.onopen = () => setLastEventId('connected-' + Date.now());
-      
-      // The backend broadcasts named events: "event: new_payment\ndata: ...\n\n"
-      // EventSource.onmessage only fires for UNNAMED events.
-      // Named events require addEventListener with the event name.
-      eventSource.addEventListener("new_payment", (e: MessageEvent) => {
-        try {
-          const data = JSON.parse(e.data);
-          if (data.tx_id) {
-            setLastEventId(data.tx_id + '-' + Date.now());
-          }
-        } catch (err) {
-          console.error("Failed to parse SSE message", err);
-        }
-      });
-
-      eventSource.onerror = () => {
-        eventSource.close();
-        retryTimeout = setTimeout(connect, 3000);
-      };
-    };
-
-    connect();
-
-    return () => {
-      clearTimeout(retryTimeout);
-      if (eventSource) eventSource.close();
-    };
-  }, [endpoint]);
-
-  return lastEventId;
+export function subscribeToPayments(refresh: () => void, onConnection: (live: boolean) => void) {
+  const events = new EventSource(`${API_BASE}/events`);
+  events.onopen = () => {
+    onConnection(true);
+    // Refetch missed events on every reconnect.
+    refresh();
+  };
+  events.addEventListener('new_payment', refresh);
+  events.onerror = () => onConnection(false);
+  return () => events.close();
 }

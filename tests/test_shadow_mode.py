@@ -5,9 +5,8 @@ Tests for shadow mode (spec §11 invariant #9 / CLAUDE.md §Shadow Mode).
 
 When shadow_mode = True:
   - decision.shadow_mode must be True
-  - decision.effective_action must be "PASS (shadow)" for non-CAPTURE actions
-  - decision.action (the ML directive) is still recorded honestly
-  - CAPTURE decisions are NOT suppressed (only adverse actions are shadowed)
+  - decision.effective_action must be "PASS (shadow)" for all decisions
+  - decision.action retains the original directive
 """
 import pytest
 from unittest.mock import patch, AsyncMock
@@ -81,11 +80,7 @@ async def test_shadow_mode_suppresses_verify():
 
 
 @pytest.mark.asyncio
-async def test_shadow_mode_does_not_suppress_capture():
-    """
-    CAPTURE is never adverse — shadow mode must not alter it.
-    effective_action must equal "CAPTURE" even in shadow mode.
-    """
+async def test_shadow_mode_suppresses_capture():
     with patch("app.decision.engine.get_compliance_lists", return_value={}):
         with patch("app.decision.engine.is_shadow_mode", return_value=True):
             with patch("app.decision.engine.score_payment",
@@ -96,7 +91,8 @@ async def test_shadow_mode_does_not_suppress_capture():
 
     assert decision.shadow_mode is True
     assert decision.action == "CAPTURE"
-    assert decision.effective_action == "CAPTURE"  # NOT suppressed
+    assert decision.effective_action == "PASS (shadow)"
+    assert decision.layer_verdicts["intended_action"] == "CAPTURE"
 
 
 # ── Non-shadow mode is unaffected ─────────────────────────────────────────────
@@ -136,3 +132,29 @@ async def test_shadow_mode_records_p_fraud():
                     decision = await decide(tx_payload(), velocity={})
 
     assert decision.p_fraud == pytest.approx(0.87)
+
+
+@pytest.mark.parametrize(
+    "rules,layer,intended",
+    [
+        ({"sanctioned_keywords": ["EXAMPLE.COM"]}, "compliance", "HOLD"),
+        ({"blocklisted_emails": ["normal@example.com"]}, "blocklist", "HOLD"),
+        ({"allowlisted_emails": ["normal@example.com"]}, "allowlist", "CAPTURE"),
+        ({}, "circuit_breaker", "VERIFY"),
+    ]
+)
+async def test_shadow_mode_applies_before_every_early_return(rules, layer, intended):
+    breaker = AsyncMock()
+    breaker.status.return_value.state = "OPEN"
+    with (
+        patch("app.decision.engine.get_compliance_lists", return_value=rules),
+        patch("app.decision.engine.is_shadow_mode", return_value=True),
+        patch("app.decision.engine.score_payment") as score,
+    ):
+        decision = await decide(tx_payload(), {}, breaker=breaker)
+    assert decision.shadow_mode
+    assert decision.effective_action == "PASS (shadow)"
+    assert decision.action == decision.layer_verdicts["intended_action"] == intended
+    assert decision.resolving_layer == decision.layer_verdicts["resolving_layer"] == layer
+    assert decision.p_fraud is None
+    score.assert_not_awaited()

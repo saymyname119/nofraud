@@ -1,4 +1,9 @@
 .git
+.env
+.env.*
+data/
+ieee-fraud-detection/
+*.csv
 .venv
 __pycache__
 *.pyc

@@ -8,8 +8,6 @@
    motion   : smooth and deliberate
    ═══════════════════════════════════════════════════════════════════ */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&display=swap');
-
 /* ═══════════════════════════════════════════
    Design Tokens
    ═══════════════════════════════════════════ */
@@ -151,7 +149,7 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .flex            { display: flex; }
-.flex-col        { flex-direction: column; }
+.flex-col        { display: flex; flex-direction: column; }
 .items-center    { align-items: center; }
 .justify-between { justify-content: space-between; }
 .justify-center  { justify-content: center; }
@@ -324,7 +322,7 @@ h1, h2, h3, h4, h5, h6 {
   align-items: start;
 }
 
-.cost-panel { padding: var(--sp-5); }
+.cost-panel { padding: var(--sp-5); container-type: inline-size; }
 
 /* ═══════════════════════════════════════════
    Main Grid
@@ -345,7 +343,7 @@ h1, h2, h3, h4, h5, h6 {
 /* ═══════════════════════════════════════════
    Misc utilities
    ═══════════════════════════════════════════ */
-.font-mono      { font-family: var(--font-mono); font-size: var(--fs-mono); }
+.font-mono      { font-family: var(--font-mono); }
 .tracking-wider { letter-spacing: 0.06em; }
 .uppercase      { text-transform: uppercase; }
 
@@ -551,19 +549,39 @@ h1, h2, h3, h4, h5, h6 {
   .show-mobile-only { display: block; }
 }
 
-@media (max-width: 480px) {
+@container (max-width: 640px) {
   .cost-stats-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .cost-stats-grid > :last-child {
-    grid-column: 1 / -1;
+  .cost-stats-grid > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--sp-2);
+    row-gap: 0;
+  }
+  .cost-stats-grid > div + div {
     border-top: 1px solid var(--ant-border-subtle);
     padding-top: var(--sp-3);
   }
+  .cost-stats-grid .text-xs { grid-column: 1 / -1; }
+  .cost-stats-grid .text-sm { font-size: 0.75rem; }
+  .cost-stats-grid .text-2xl,
+  .cost-stats-grid .text-4xl {
+    gap: 0.125rem;
+    font-size: 1.25rem;
+    max-width: 15rem;
+  }
+  .cost-stats-grid svg { width: 18px; height: 18px; }
+}
 
+@container (max-width: 330px) {
+  .cost-stats-grid > div { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 480px) {
   h1.text-3xl { font-size: 1.375rem; }
-  .text-4xl   { font-size: 1.625rem; }
 
   .expanded-detail { padding: var(--sp-4); }
 }

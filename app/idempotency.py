@@ -1,17 +1,4 @@
-"""
-app/idempotency.py — 60-second idempotency cache.
-
-Spec §11 invariant #8:
-  "Idempotency replays, it does not re-score."
-  "A replay reflects the action's current resolved state, not the original directive."
-
-  A 60-second TTL catches Razorpay's duplicate webhook deliveries (common on
-  retries) and the "retry attack" (attacker replaying the same payment hoping
-  for a different score).
-
-  The cache is keyed on the canonical SHA-256 of the payment payload (not the
-  payment_id, to catch semantically-identical payloads with different IDs).
-"""
+"""Fast exact-replay cache plus durable lookup by provider payment ID."""
 from __future__ import annotations
 
 import hashlib
@@ -90,15 +77,13 @@ async def store_decision(
     return entry
 
 
-async def find_recorded_payment(session: AsyncSession, payment_id: str) -> str | None:
-    """Find an existing decision even after the short-lived cache expires."""
-    result = await session.execute(
-        select(AuditRecord.tx_id)
+async def find_recorded_payment(session: AsyncSession, payment_id: str) -> AuditRecord | None:
+    return await session.scalar(
+        select(AuditRecord)
         .where(AuditRecord.payment_id == payment_id, AuditRecord.record_type == "DECIDED")
-        .order_by(AuditRecord.id.asc())
+        .order_by(AuditRecord.id)
         .limit(1)
     )
-    return result.scalar_one_or_none()
 
 
 async def purge_expired(session: AsyncSession) -> int:

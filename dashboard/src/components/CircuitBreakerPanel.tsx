@@ -3,46 +3,14 @@
  *
  * Shows OPEN/CLOSED state, current hold rate, and a visual indicator.
  */
-import { useEffect, useState } from 'react';
 import { Zap, ZapOff } from 'lucide-react';
-import { fetchBreakerStatus } from '../api';
 import type { BreakerStatus } from '../api';
 
 interface Props {
-  refreshKey?: string | null;  // trigger refetch when this changes (from SSE)
+  status: BreakerStatus;
 }
 
-export function CircuitBreakerPanel({ refreshKey }: Props) {
-  const [status, setStatus] = useState<BreakerStatus | null>(null);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchBreakerStatus()
-      .then((data) => { if (!cancelled) { setStatus(data); setError(false); } })
-      .catch(() => { if (!cancelled) setError(true); });
-    return () => { cancelled = true; };
-  }, [refreshKey]);
-
-  if (error) {
-    return (
-      <div className="glass-panel breaker-panel" style={{ padding: '1.25rem' }}>
-        <div className="flex items-center gap-2">
-          <ZapOff size={18} style={{ color: 'var(--text-muted)' }} />
-          <span className="text-sm text-muted">Breaker status unavailable</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (!status) {
-    return (
-      <div className="glass-panel breaker-panel" style={{ padding: '1.25rem' }}>
-        <span className="text-sm text-muted animate-pulse">Loading breaker…</span>
-      </div>
-    );
-  }
-
+export function CircuitBreakerPanel({ status }: Props) {
   const isOpen = status.state === 'OPEN';
 
   return (
@@ -81,7 +49,7 @@ export function CircuitBreakerPanel({ refreshKey }: Props) {
             <div className="text-sm font-semibold" style={{ letterSpacing: '0.02em' }}>
               Circuit Breaker
             </div>
-            <div className="text-xs text-muted">ML scoring gate</div>
+            <div className="text-xs text-muted">{isOpen ? 'Manual review' : 'ML scoring enabled'}</div>
           </div>
         </div>
 
@@ -93,7 +61,7 @@ export function CircuitBreakerPanel({ refreshKey }: Props) {
       {/* Hold rate bar */}
       <div>
         <div className="flex justify-between text-xs" style={{ marginBottom: '0.35rem' }}>
-          <span className="text-muted">Hold Rate</span>
+          <span className="text-muted">Hold rate</span>
           <span className="font-semibold" style={{ fontFamily: "'Inter', monospace" }}>
             {(status.hold_rate * 100).toFixed(1)}%
           </span>
@@ -108,16 +76,25 @@ export function CircuitBreakerPanel({ refreshKey }: Props) {
             style={{
               height: '100%', borderRadius: 3,
               width: `${Math.min(status.hold_rate * 100, 100)}%`,
-              background: isOpen
-                ? 'var(--status-warning)'
-                : status.hold_rate > 0.03
-                  ? 'var(--status-warning)'
-                  : 'var(--status-success)',
+              background: isOpen ? 'var(--status-warning)' : 'var(--status-success)',
               transition: 'width 0.6s ease, background 0.4s ease',
             }}
           />
         </div>
       </div>
+      {isOpen && <p role="status" className="breaker-warning">{status.reason || 'Scoring paused'}</p>}
+      {status.hold_rate_threshold != null && (
+        <div className="breaker-limits text-xs text-muted">
+          <p>{status.window_size} scored in {status.window_seconds % 60 === 0
+            ? `${status.window_seconds / 60} min` : `${status.window_seconds}s`}</p>
+          <p>Opens above {status.hold_rate_threshold.toLocaleString('en-IN', { style: 'percent', maximumFractionDigits: 2 })} holds
+            {' '}once {status.minimum_sample} decisions are scored.</p>
+          {status.max_decisions_per_minute != null && (
+            <p>Last minute · {status.decisions_last_minute} requests to scoring or review.
+              {' '}Opens at {status.max_decisions_per_minute} requests per minute.</p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -3,15 +3,7 @@ import type { FormEvent } from 'react';
 import { ChevronDown, Plus, X } from 'lucide-react';
 import { compareCustomPaymentHistory, comparePaymentHistories, predictPayment } from '../api';
 import type { HistoryPrediction, PredictionResult } from '../api';
-
-const reasonLabels: Record<string, string> = {
-  VELOCITY_HIGH: 'Recent payment activity',
-  AMOUNT_ANOMALY: 'Transaction amount',
-  NEW_DEVICE: 'Device information',
-  NEW_EMAIL_DOMAIN: 'Email domain',
-  RAPID_REPEAT: 'Payment timing',
-  NOVEL_PATTERN: 'Transaction pattern',
-};
+import { formatRisk, reasonLabel } from '../paymentDisplay';
 
 const actionStyles = { CAPTURE: 'success', VERIFY: 'info', HOLD: 'warning' };
 const MAX_HISTORY_PAYMENTS = 50;
@@ -20,25 +12,40 @@ function optionalValue(fields: FormData, name: string) {
   return String(fields.get(name) ?? '').trim() || undefined;
 }
 
+function priorTime(value: string, index: number) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.getFullYear() > 9999 || date.getTime() >= Date.now()) {
+    throw new Error(`Previous payment ${index + 1} needs a valid date and time in the past.`);
+  }
+  // A daylight saving gap can silently roll a local time forward by an hour.
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  if (local.toISOString().slice(0, 16) !== value.slice(0, 16)) {
+    throw new Error(`Check the local time for previous payment ${index + 1}.`);
+  }
+  return date.toISOString();
+}
+
 function PredictionDetails({ prediction }: { prediction: PredictionResult }) {
   return (
     <div className="prediction-details">
       <div>
         <span className="text-muted text-sm">Estimated fraud probability</span>
         <div className="text-2xl font-semibold">
-          {prediction.p_fraud.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 2 })}
+          {formatRisk(prediction.p_fraud)}
         </div>
       </div>
       <div className="flex items-center gap-2">
         <span className="text-muted text-sm">Suggested action</span>
-        <span className={`badge ${actionStyles[prediction.suggested_action]}`}>{prediction.suggested_action}</span>
+        <span className={`badge ${actionStyles[prediction.suggested_action]}`}>
+          {prediction.suggested_action === 'VERIFY' ? 'Manual review' : prediction.suggested_action}
+        </span>
       </div>
       {prediction.velocity_review_applied && (
-        <p className="text-sm">Recent payment activity triggered verification.</p>
+        <p className="text-sm">The recent activity rule triggered manual review.</p>
       )}
       <ul aria-label="Model reason codes" className="prediction-reasons">
         {prediction.reasons.map((reason) => (
-          <li className="badge neutral" key={reason} title={reason}>{reasonLabels[reason] ?? reason}</li>
+          <li className="badge neutral" key={reason} title={reason}>{reasonLabel(reason)}</li>
         ))}
       </ul>
     </div>
@@ -81,9 +88,9 @@ export function PaymentPrediction() {
         device: optionalValue(fields, 'device'),
       };
       if (mode === 'custom') {
-        const history = historyRows.map((row) => ({
+        const history = historyRows.map((row, index) => ({
           amount_inr: String(fields.get(`history_amount_${row}`)),
-          paid_at: new Date(String(fields.get(`history_time_${row}`))).toISOString(),
+          paid_at: priorTime(String(fields.get(`history_time_${row}`)), index),
         }));
         setResult({ mode, histories: await compareCustomPaymentHistory(payment, history) });
       } else if (mode === 'compare') {
@@ -92,10 +99,13 @@ export function PaymentPrediction() {
         setResult({ mode: 'single', prediction: await predictPayment(payment) });
       }
     } catch (err) {
-      const message = err instanceof Error && !(err instanceof TypeError)
-        ? err.message
-        : 'Could not reach the model. Try again.';
-      setError(message);
+      if (err instanceof DOMException && err.name === 'TimeoutError') {
+        setError('Scoring took too long. Try again.');
+      } else if (err instanceof Error && !(err instanceof TypeError || err instanceof SyntaxError)) {
+        setError(err.message);
+      } else {
+        setError('Could not reach the model. Try again.');
+      }
     } finally {
       setPending(null);
     }
@@ -109,8 +119,9 @@ export function PaymentPrediction() {
       </summary>
       <div className="prediction-content">
         <p id="prediction-help">
+          This preview runs without saving or charging a payment.{' '}
           {method === 'card'
-            ? 'See how recent card activity affects the score for the same payment.'
+            ? 'Compare the same amount with different histories on one card.'
             : 'Sample history can affect the suggested action for this method. Select Card to compare scores with your own history.'}
         </p>
         <form className={`prediction-form${showCustomHistory ? ' prediction-form-custom' : ''}`}
@@ -251,7 +262,7 @@ export function PaymentPrediction() {
           {result?.mode === 'single' && (
             <div className="prediction-result">
               <PredictionDetails prediction={result.prediction} />
-              <p className="text-xs text-muted">Model {result.prediction.model_version}</p>
+              <p className="text-xs text-muted">Model {result.prediction.model_version} · Factors can include missing or default values.</p>
             </div>
           )}
           {result && result.mode !== 'single' && (
@@ -265,11 +276,11 @@ export function PaymentPrediction() {
                     <h3 className="font-semibold">{history.name}</h3>
                     <PredictionDetails prediction={history.prediction} />
                     <p className="text-muted text-sm">
-                      {history.past_payments} prior payments · {history.payments_last_five_minutes} in the last 5 minutes
+                      {history.past_payments} prior {history.past_payments === 1 ? 'payment' : 'payments'} · {history.payments_last_five_minutes} in the last 5 minutes
                     </p>
                     {history.average_payment_inr !== null && (
                       <p className="text-muted text-sm">
-                        Average payment {history.average_payment_inr.toLocaleString('en-IN', {
+                        Average of all entries {history.average_payment_inr.toLocaleString('en-IN', {
                           style: 'currency', currency: 'INR',
                         })}
                       </p>
@@ -277,7 +288,7 @@ export function PaymentPrediction() {
                   </article>
                 ))}
               </div>
-              <p className="text-xs text-muted">Model {result.histories[0]?.prediction.model_version}</p>
+              <p className="text-xs text-muted">Model {result.histories[0]?.prediction.model_version} · Factors can include missing or default values.</p>
             </div>
           )}
         </div>

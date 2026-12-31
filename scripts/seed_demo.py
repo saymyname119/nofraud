@@ -60,11 +60,13 @@ def main() -> int:
     parser.add_argument("--url", default="http://localhost:8000", help="Base URL of AegisPay API")
     parser.add_argument(
         "--secret",
-        default=os.getenv("RAZORPAY_WEBHOOK_SECRET", "MOCK"),
-        help="Webhook secret (defaults to RAZORPAY_WEBHOOK_SECRET or the local mock setting)",
+        default=os.getenv("RAZORPAY_WEBHOOK_SECRET"),
+        help="Webhook secret (defaults to RAZORPAY_WEBHOOK_SECRET)",
     )
     args = parser.parse_args()
 
+    if not args.secret:
+        parser.error("Set RAZORPAY_WEBHOOK_SECRET in .env or the environment")
     accepted = 0
 
     def submit(label: str, payload: dict) -> None:
@@ -91,8 +93,7 @@ def main() -> int:
                     "currency": "INR",
                     "status": "authorized",
                     "order_id": f"order_{uuid.uuid4().hex[:8]}",
-                    "email": "priya.sharma@gmail.com",
-                    "contact": "+919876543210",
+                    "email": "regular@example.test",
                     "method": "card",
                     "card": {
                         "id": "card_safe1",
@@ -122,7 +123,6 @@ def main() -> int:
                     "status": "authorized",
                     "order_id": f"order_{uuid.uuid4().hex[:8]}",
                     "email": "new_shopper_99@tempmail.com",
-                    "contact": "+919123456780",
                     "method": "card",
                     "card": {
                         "id": "card_susp1",
@@ -153,7 +153,6 @@ def main() -> int:
                         "status": "authorized",
                         "order_id": f"order_{uuid.uuid4().hex[:8]}",
                         "email": "scam.bot@mailinator.com",
-                        "contact": "+919999999999",
                         "method": "card",
                         "card": {
                             "id": "card_fraud1",

@@ -1,30 +1,40 @@
-"""
-app/velocity.py — SQLite-based velocity feature store (MVP).
+"""Prior customer activity and same-card, same-currency model features.
 
-Computes velocity counts for a given payment by querying the VelocityRecord table.
-The customer review policy uses the velocity store. Model history features
-use earlier transactions with the same gateway card ID and currency.
-
-Features computed (matching FEATURE_COLUMNS in features.py):
-  count_tx_5min, count_tx_1hr, count_tx_24hr   — by email
-  count_card_5min, count_card_1hr               — by card last4
-  amount_vs_avg                                  — amount / avg amount for email
-  unique_emails_card, unique_cards_email         — cross-entity signals
-  days_since_last, days_since_first              — time-delta features
+Email identifiers use a keyed digest. Existing ledgers may also contain older
+normalized plaintext addresses. Last-four counters support the historical
+feature schema only. The current model and review rule use stable card IDs.
 """
 from __future__ import annotations
 
-import logging
+import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select, func
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.models import CardHistoryRecord, VelocityRecord
+from app.config import get_settings
+from app.redis_history import read_counts
+from app.scoring.features import payment_email
 from app.scoring.history import HISTORY_5MIN, HISTORY_1HR, HISTORY_24HR, HISTORY_WINDOWS, card_history_features
 
-logger = logging.getLogger(__name__)
+
+def _email_key(email: str) -> str:
+    settings = get_settings()
+    secret = settings.history_secret or settings.razorpay_webhook_secret
+    digest = hmac.digest(secret.encode(), b"velocity-email:" + email.encode(), "sha256")
+    return "hmac:" + digest.hex()
+
+
+def _event_time(payment: dict[str, Any], received_at: int | None) -> tuple[datetime, bool]:
+    """Use UTC event time when provided, otherwise the observation time."""
+    observed = (datetime.now(timezone.utc) if received_at is None
+                else datetime.fromtimestamp(received_at, timezone.utc))
+    created = payment.get("created_at")
+    if type(created) is int and 0 < created <= observed.timestamp():
+        return datetime.fromtimestamp(created, timezone.utc).replace(tzinfo=None), True
+    return observed.replace(tzinfo=None), False
 
 
 def _card_history_key(payment: dict[str, Any], received_at: int) -> tuple[str, str, int] | None:
@@ -50,21 +60,36 @@ async def _card_history(
 
     card_id, currency, occurred_at = key
     timestamp = CardHistoryRecord.occurred_at
+    prior = (
+        CardHistoryRecord.card_id == card_id,
+        CardHistoryRecord.currency == currency,
+        timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_24HR],
+        timestamp <= occurred_at,
+    )
+    counts = None
+    if session.info.get("payment_ledger"):
+        counts = await read_counts(card_id, currency, occurred_at)
+    # Same-second authorizations are ordered by the serialized writer for
+    # review only. All model features still exclude the candidate timestamp.
+    earlier = timestamp < occurred_at
     result = await session.execute(
         select(
-            func.count().filter(timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_5MIN]),
-            func.count().filter(timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_1HR]),
-            func.count(),
-            func.avg(CardHistoryRecord.amount_minor),
-        ).where(
-            CardHistoryRecord.card_id == card_id,
-            CardHistoryRecord.currency == currency,
-            timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_24HR],
-            timestamp < occurred_at,
-        )
+            func.count().filter(earlier, timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_5MIN]),
+            func.count().filter(earlier, timestamp >= occurred_at - HISTORY_WINDOWS[HISTORY_1HR]),
+            func.count().filter(earlier),
+            func.avg(CardHistoryRecord.amount_minor).filter(earlier),
+            func.count().filter(timestamp == occurred_at),
+        ).where(*prior)
     )
-    count_5m, count_1h, count_24h, average = result.one()
-    return card_history_features((count_5m, count_1h, count_24h), int(payment["amount"]), average)
+    count_5m, count_1h, count_24h, average, tied = result.one()
+    sql_counts = (count_5m, count_1h, count_24h)
+    # A matching day total cannot establish that shorter windows are correct.
+    session.info["history_source"] = "redis" if counts == sql_counts else "sql"
+    verified_counts = counts if counts == sql_counts else sql_counts
+    features = card_history_features(verified_counts, int(payment["amount"]), average)
+    if tied:
+        features["review_card_5min"] = count_5m + tied
+    return features
 
 
 async def compute_velocity(
@@ -73,129 +98,70 @@ async def compute_velocity(
     *,
     received_at: int | None = None,
 ) -> dict[str, float]:
-    """
-    Compute velocity features for a payment.
-    Must be called BEFORE storing the current payment (so counts are exclusive).
-    """
-    notes = payment.get("notes") or {}
-    email = (notes.get("email") or payment.get("email") or "").lower().strip()
-    card = payment.get("card") or {}
-    card_last4 = card.get("last4", "")
-    amount_paise = int(payment.get("amount", 0))
-    amount = amount_paise / 100.0
-
-    now = datetime.now(timezone.utc)
-
-    # Use naive UTC for window boundaries — the DB stores naive timestamps
-    now_naive = now.replace(tzinfo=None)
-
-    windows = {
-        "5min": now_naive - timedelta(minutes=5),
-        "1hr":  now_naive - timedelta(hours=1),
-        "24hr": now_naive - timedelta(hours=24),
-    }
-
-    async def count_by_email(since: datetime) -> int:
-        if not email:
-            return 0
-        r = await session.execute(
-            select(func.count()).select_from(VelocityRecord)
-            .where(VelocityRecord.email == email)
-            .where(VelocityRecord.timestamp >= since)
-        )
-        return r.scalar_one() or 0
-
-    async def count_by_card(since: datetime) -> int:
-        if not card_last4:
-            return 0
-        r = await session.execute(
-            select(func.count()).select_from(VelocityRecord)
-            .where(VelocityRecord.card_last4 == card_last4)
-            .where(VelocityRecord.timestamp >= since)
-        )
-        return r.scalar_one() or 0
-
-    async def avg_amount_email() -> float:
-        if not email:
-            return amount
-        r = await session.execute(
-            select(func.avg(VelocityRecord.amount)).select_from(VelocityRecord)
-            .where(VelocityRecord.email == email)
-        )
-        avg = r.scalar_one()
-        return float(avg) if avg else amount
-
-    async def unique_emails_for_card() -> int:
-        if not card_last4:
-            return 0
-        r = await session.execute(
-            select(func.count(func.distinct(VelocityRecord.email))).select_from(VelocityRecord)
-            .where(VelocityRecord.card_last4 == card_last4)
-            .where(VelocityRecord.timestamp >= now_naive - timedelta(hours=24))
-        )
-        return r.scalar_one() or 0
-
-    async def unique_cards_for_email() -> int:
-        if not email:
-            return 0
-        r = await session.execute(
-            select(func.count(func.distinct(VelocityRecord.card_last4))).select_from(VelocityRecord)
-            .where(VelocityRecord.email == email)
-            .where(VelocityRecord.timestamp >= now_naive - timedelta(hours=24))
-        )
-        return r.scalar_one() or 0
-
-    async def days_since_last() -> float:
-        if not email:
-            return -1.0
-        r = await session.execute(
-            select(func.max(VelocityRecord.timestamp)).select_from(VelocityRecord)
-            .where(VelocityRecord.email == email)
-        )
-        last = r.scalar_one()
-        if last is None:
-            return -1.0
-        return (now.replace(tzinfo=None) - last).total_seconds() / 86400.0
-
-    async def days_since_first() -> float:
-        if not email:
-            return -1.0
-        r = await session.execute(
-            select(func.min(VelocityRecord.timestamp)).select_from(VelocityRecord)
-            .where(VelocityRecord.email == email)
-        )
-        first = r.scalar_one()
-        if first is None:
-            return -1.0
-        return (now.replace(tzinfo=None) - first).total_seconds() / 86400.0
-
-    # Run all queries
-    c_tx_5min  = await count_by_email(windows["5min"])
-    c_tx_1hr   = await count_by_email(windows["1hr"])
-    c_tx_24hr  = await count_by_email(windows["24hr"])
-    c_card_5m  = await count_by_card(windows["5min"])
-    c_card_1hr = await count_by_card(windows["1hr"])
-    avg_amt    = await avg_amount_email()
-    u_emails   = await unique_emails_for_card()
-    u_cards    = await unique_cards_for_email()
-    d_last     = await days_since_last()
-    d_first    = await days_since_first()
-
-    amount_vs_avg = (amount / avg_amt) if avg_amt > 0 else 1.0
-
+    """Read previous observations before inserting the candidate authorization."""
+    email = payment_email(payment)
+    last4 = (payment.get("card") or {}).get("last4")
+    amount = int(payment["amount"]) / 100.0
+    now, has_event_time = _event_time(payment, received_at)
+    five_minutes = now - timedelta(minutes=5)
+    one_hour = now - timedelta(hours=1)
+    one_day = now - timedelta(days=1)
+    timestamp = VelocityRecord.timestamp
+    # Timestamped events require strict ordering. For receipt-only events the
+    # single writer establishes the order of payments received the same second.
+    previous = timestamp < now if has_event_time else timestamp <= now
     velocity = {
-        "count_tx_5min":      float(c_tx_5min),
-        "count_tx_1hr":       float(c_tx_1hr),
-        "count_tx_24hr":      float(c_tx_24hr),
-        "count_card_5min":    float(c_card_5m),
-        "count_card_1hr":     float(c_card_1hr),
-        "amount_vs_avg":      float(amount_vs_avg),
-        "unique_emails_card": float(u_emails),
-        "unique_cards_email": float(u_cards),
-        "days_since_last":    float(d_last),
-        "days_since_first":   float(d_first),
+        "count_tx_5min": 0.0,
+        "count_tx_1hr": 0.0,
+        "count_tx_24hr": 0.0,
+        "count_card_5min": 0.0,
+        "count_card_1hr": 0.0,
+        "amount_vs_avg": 1.0,
+        "unique_emails_card": 0.0,
+        "unique_cards_email": 0.0,
+        "days_since_last": -1.0,
+        "days_since_first": -1.0,
     }
-    history_time = received_at if received_at is not None else int(now.timestamp())
+    if email:
+        # Keep tied observations out of the model and legacy features.
+        result = await session.execute(
+            select(
+                func.count().filter(previous, timestamp >= five_minutes),
+                func.count().filter(previous, timestamp >= one_hour),
+                func.count().filter(previous, timestamp >= one_day),
+                func.avg(VelocityRecord.amount).filter(previous),
+                func.count(func.distinct(VelocityRecord.card_last4)).filter(previous, timestamp >= one_day),
+                func.min(timestamp).filter(previous),
+                func.max(timestamp).filter(previous),
+                func.count().filter(timestamp == now),
+            ).where(VelocityRecord.email.in_((_email_key(email), email)), timestamp <= now)
+        )
+        count_5m, count_1h, count_24h, average, cards, first, last, tied = result.one()
+        velocity.update(
+            count_tx_5min=count_5m,
+            count_tx_1hr=count_1h,
+            count_tx_24hr=count_24h,
+            amount_vs_avg=amount / average if average and average > 0 else 1.0,
+            unique_cards_email=cards,
+            days_since_first=(now - first).total_seconds() / 86400 if first else -1.0,
+            days_since_last=(now - last).total_seconds() / 86400 if last else -1.0,
+        )
+
+        if has_event_time and tied:
+            velocity["review_email_5min"] = count_5m + tied
+
+    if last4:
+        result = await session.execute(
+            select(
+                func.count().filter(timestamp >= five_minutes),
+                func.count().filter(timestamp >= one_hour),
+                func.count(func.distinct(VelocityRecord.email)),
+            ).where(VelocityRecord.card_last4 == last4, previous, timestamp >= one_day)
+        )
+        count_5m, count_1h, emails = result.one()
+        velocity.update(count_card_5min=count_5m, count_card_1hr=count_1h, unique_emails_card=emails)
+
+    history_time = received_at if received_at is not None else int(now.replace(tzinfo=timezone.utc).timestamp())
     velocity.update(await _card_history(session, payment, history_time))
     return velocity
 
@@ -207,21 +173,18 @@ async def record_transaction(
     *,
     received_at: int | None = None,
 ) -> None:
-    """Store this transaction in the velocity table AFTER scoring."""
-    notes = payment.get("notes") or {}
-    email = (notes.get("email") or payment.get("email") or "").lower().strip()
+    """Store activity after scoring, in the same transaction as the decision."""
+    email = payment_email(payment)
     card = payment.get("card") or {}
-    card_last4 = card.get("last4", "")
-    amount = int(payment.get("amount", 0)) / 100.0
-
-    rec = VelocityRecord(
-        email=email or None,
-        card_last4=card_last4 or None,
-        amount=amount,
+    occurred, _ = _event_time(payment, received_at)
+    session.add(VelocityRecord(
+        email=_email_key(email) if email else None,
+        card_last4=card.get("last4") or None,
+        amount=int(payment["amount"]) / 100.0,
         tx_id=tx_id,
-    )
-    session.add(rec)
-    history_time = received_at if received_at is not None else int(datetime.now(timezone.utc).timestamp())
+        timestamp=occurred,
+    ))
+    history_time = received_at if received_at is not None else int(occurred.replace(tzinfo=timezone.utc).timestamp())
     key = _card_history_key(payment, history_time)
     if key is not None:
         card_id, currency, occurred_at = key

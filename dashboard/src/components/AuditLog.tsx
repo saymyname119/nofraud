@@ -1,85 +1,56 @@
 import type { AuditRecord } from '../api';
-import { Link, Hash, Database } from 'lucide-react';
+import { Link, Database } from 'lucide-react';
 
 interface Props {
   logs: AuditRecord[];
 }
 
 export function AuditLog({ logs }: Props) {
+  const failures = logs.filter(log => !log.hash_valid).length;
   if (logs.length === 0) {
     return (
-      <div className="glass-panel flex-col items-center justify-center gap-2" style={{ padding: '2rem', height: '100%' }}>
-        <Database size={32} className="text-secondary" />
-        <p className="text-muted text-sm">Log chain is empty</p>
+      <div className="glass-panel audit-empty">
+        <Database size={28} aria-hidden />
+        <p className="text-sm">The audit chain is empty.</p>
       </div>
     );
   }
 
   return (
-    <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', height: '100%', maxHeight: '600px' }}>
-      <div className="header flex items-center justify-between" style={{ padding: '1.5rem', marginBottom: 0, borderBottom: '1px solid var(--panel-border)' }}>
-        <h3 className="text-lg font-semibold flex items-center gap-2">
-          <Link size={20} className="text-secondary" />
-          Audit Hash Chain
-        </h3>
-        <span className="badge neutral text-xs font-mono">{logs.length} blocks</span>
+    <section className="glass-panel audit-panel" aria-labelledby="audit-heading">
+      <div className="audit-header">
+        <h2 id="audit-heading" className="flex items-center gap-2">
+          <Link size={20} aria-hidden />
+          Audit hash chain
+        </h2>
+        {failures ? (
+          <p className="audit-warning text-sm" role="alert">
+            {failures} of the latest {logs.length} records failed verification.
+          </p>
+        ) : (
+          <p className="text-muted text-sm">Latest {logs.length} records verified</p>
+        )}
       </div>
-      
-      <div style={{ padding: '1.5rem', overflowY: 'auto', flex: 1 }} className="flex-col gap-4">
-        {logs.map((log, idx) => {
-          const isBroken = !log.hash_valid;
-
-          return (
-            <div key={log.id} className="flex-col animate-slide-up" style={{ animationDelay: `${idx * 30}ms` }}>
-              {/* The "Chain" link between blocks */}
-              {idx > 0 && (
-                <div style={{ display: 'flex', justifyContent: 'center', height: '24px' }}>
-                  <div style={{ width: '2px', height: '100%', background: isBroken ? 'var(--status-danger)' : 'var(--panel-border)' }} />
-                </div>
-              )}
-              
-              {/* The Block */}
-              <div 
-                style={{ 
-                  background: 'var(--ant-background)',
-                  border: `1px solid ${isBroken ? 'rgba(239, 68, 68, 0.5)' : 'var(--panel-border)'}`,
-                  borderRadius: 'var(--radius-sm)',
-                  padding: '1rem',
-                  position: 'relative'
-                }}
-              >
-                {isBroken && (
-                  <div title="Audit record failed verification" style={{ position: 'absolute', top: '-10px', right: '-10px', background: 'var(--status-danger)', borderRadius: '50%', padding: '4px' }}>
-                    <Hash size={12} color="white" aria-label="Audit record failed verification" />
-                  </div>
-                )}
-                
-                <div className="flex justify-between items-center" style={{ marginBottom: '0.5rem' }}>
-                  <span className="badge" style={{ background: 'transparent', padding: 0, color: 'var(--text-primary)' }}>
-                    {log.record_type}
-                  </span>
-                  <span className="text-xs text-muted font-mono">{log.tx_id.slice(0, 8)}...</span>
-                </div>
-                
-                <div className="flex-col gap-1 text-xs font-mono">
-                  <div className="flex justify-between text-secondary">
-                    <span>Prev:</span>
-                    <span style={{ color: isBroken ? 'var(--status-danger)' : 'inherit' }} title={log.previous_log_hash}>
-                      {log.previous_log_hash === '0'.repeat(64) ? 'GENESIS_BLOCK' : log.previous_log_hash.slice(0, 16) + '...'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Hash:</span>
-                    <span className="text-gradient" title={log.record_hash}>
-                      {log.record_hash.slice(0, 16)}...
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          );
-        })}
+      <div className="audit-records">
+        {logs.slice().reverse().map((log) => (
+          <details key={log.id} className="audit-record" data-valid={log.hash_valid}>
+            <summary>
+              <span className="font-semibold">{log.record_type.replaceAll('_', ' ')}</span>
+              <span className="text-muted font-mono"> #{log.id}</span>
+              {!log.hash_valid && <span className="audit-warning"> · Verification failed</span>}
+              <span className="audit-transaction font-mono">{log.tx_id}</span>
+              <span className="audit-digest text-muted font-mono">
+                Hash {log.record_hash.slice(0, 16)}…
+              </span>
+            </summary>
+            <dl className="audit-fields">
+              <dt>Record hash</dt><dd>{log.record_hash}</dd>
+              <dt>Previous hash</dt><dd>{log.previous_log_hash}</dd>
+              <dt>Local time</dt><dd>{new Date(log.timestamp).toLocaleString()}</dd>
+            </dl>
+          </details>
+        ))}
       </div>
-    </div>
+    </section>
   );
 }

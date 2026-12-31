@@ -1,20 +1,12 @@
-"""
-app/decision/cost.py — Expected-cost action selection.
-
-Spec §5 + §A.7:
-  hold_is_worth_it when p > (F + c) / (h * L + F + c)
-  where L = amount * (1 - recovery_rate)
-
-The threshold is a function of amount, not a constant global value.
-Thresholds are read from config.yaml (the GENERATED section from ml/evaluate.py).
-Hard-coding a threshold here is a spec violation (§11 invariant #2).
-"""
+"""Configurable payment cutoffs and illustrative hold and capture cost estimates."""
 from __future__ import annotations
 
 import logging
+import math
 from typing import Literal
 
 from app.config import get_amount_thresholds, get_cost_params, get_velocity_review_limit, get_verify_threshold_ratio
+from app.scoring.history import HISTORY_5MIN
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +14,7 @@ Action = Literal["CAPTURE", "VERIFY", "HOLD"]
 
 
 def threshold_for_amount(amount: float) -> float:
-    """
-    Return the minimum fraud probability needed to trigger a HOLD for this amount.
-    Derived from the cost sweep in ml/evaluate.py, stored in config.yaml.
-    """
+    """Return the configured HOLD cutoff, including the upper bound of each band."""
     buckets = get_amount_thresholds()
     for bucket in buckets:
         if amount <= bucket["max_amount"]:
@@ -35,55 +24,46 @@ def threshold_for_amount(amount: float) -> float:
 
 def break_even_probability(amount: float) -> float:
     """
-    The exact break-even P(fraud) above which holding is cheaper than allowing.
-    From §A.7:  p* = (F + c) / (h * L + F + c)
-    L = amount * (1 - recovery_rate)
+    Solve for equal expected costs, clipped to 1 when holding never saves money.
 
-    This is the formula behind §5's table — used for the demo slide.
+    The review fee is paid on every hold. Only false-positive friction scales
+    with (1 - p), so the fee appears only in the numerator.
     """
     params = get_cost_params()
-    F = params["friction_cost"]
-    c = params["review_cost"]
-    h = params["hold_efficacy"]
-    r = params["recovery_rate"]
-
-    L = amount * (1 - r)
-    denominator = h * L + F + c
+    friction = params["friction_cost"]
+    loss = amount * (1 - params["recovery_rate"])
+    denominator = params["hold_efficacy"] * loss + friction
     if denominator <= 0:
         return 1.0  # pathological: never hold
-    return min(1.0, (F + c) / denominator)
+    return min(1.0, (friction + params["review_cost"]) / denominator)
 
 
 def expected_cost_hold(p: float, amount: float) -> float:
     """Expected cost if we HOLD this payment."""
     params = get_cost_params()
-    F = params["friction_cost"]
-    c = params["review_cost"]
-    h = params["hold_efficacy"]
-    L = amount * (1 - params["recovery_rate"])
-    return p * (1 - h) * L + (1 - p) * F + c
+    loss = amount * (1 - params["recovery_rate"])
+    residual_fraud = p * (1 - params["hold_efficacy"]) * loss
+    false_positive = (1 - p) * params["friction_cost"]
+    return residual_fraud + false_positive + params["review_cost"]
 
 
 def expected_cost_allow(p: float, amount: float) -> float:
     """Expected cost if we CAPTURE (allow) this payment."""
     params = get_cost_params()
-    L = amount * (1 - params["recovery_rate"])
-    return p * L
+    return p * amount * (1 - params["recovery_rate"])
 
 
 def select_action(p: float, amount: float) -> tuple[Action, dict]:
     """
-    Select CAPTURE / VERIFY / HOLD based on the calibrated P(fraud) and amount.
+    Apply inclusive VERIFY and HOLD cutoffs to the calibrated score.
 
-    Logic (spec §5):
-      - p < low_threshold   → CAPTURE (risk too low to bother)
-      - p >= high_threshold → HOLD    (risk clearly too high)
-      - low <= p < high    → VERIFY   (step-up — let owner self-clear)
-
-    The configured ratio sets the lower edge of the VERIFY band for each amount bucket.
-
-    Returns (action, cost_breakdown) where cost_breakdown is for the audit log.
+    The default policy pools all amounts. Custom configurations can divide
+    amounts into bands. Expected costs are reported for comparison only.
     """
+    if not 0 <= p <= 1:
+        raise ValueError("Fraud score must be a finite probability")
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError("Amount must be positive and finite")
     hold_threshold = threshold_for_amount(amount)
 
     verify_threshold = hold_threshold * get_verify_threshold_ratio()
@@ -92,10 +72,10 @@ def select_action(p: float, amount: float) -> tuple[Action, dict]:
     cost_hold = expected_cost_hold(p, amount)
 
     cost_breakdown = {
-        "p_fraud": round(p, 4),
+        "p_fraud": p,
         "amount": amount,
-        "hold_threshold": round(hold_threshold, 4),
-        "verify_threshold": round(verify_threshold, 4),
+        "hold_threshold": hold_threshold,
+        "verify_threshold": verify_threshold,
         "cost_allow": round(cost_allow, 2),
         "cost_hold": round(cost_hold, 2),
     }
@@ -118,6 +98,12 @@ def select_action(p: float, amount: float) -> tuple[Action, dict]:
 def apply_velocity_review(action: Action, velocity: dict[str, float]) -> tuple[Action, bool]:
     """Require verification for a burst before a low-risk payment would be captured."""
     limit = get_velocity_review_limit()
-    if action == "CAPTURE" and limit is not None and velocity.get("count_tx_5min", 0) >= limit:
+    recent_count = max(
+        velocity.get("count_tx_5min", 0),
+        velocity.get(HISTORY_5MIN, 0),
+        velocity.get("review_card_5min", 0),
+        velocity.get("review_email_5min", 0),
+    )
+    if action == "CAPTURE" and limit is not None and recent_count >= limit:
         return "VERIFY", True
     return action, False

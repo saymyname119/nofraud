@@ -5,13 +5,29 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 import os
 
 # Override settings before app is imported
-os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///test.db"
+os.environ.update(
+    DATABASE_URL="sqlite+aiosqlite:///test.db",
+    RAZORPAY_WEBHOOK_SECRET="test-webhook-secret-only",
+    APP_ENV="development",
+    DASHBOARD_PASSWORD="",
+    REDIS_URL="",
+)
 
 from app.main import app, ROOT
 from app.audit.models import Base
 from app.config import get_model_cfg
 from app.database import get_session
 from app.scoring.model import init_model
+
+@pytest.fixture(autouse=True)
+def isolated_runtime(monkeypatch):
+    from app.config import load_config
+    from app.decision import circuit_breaker
+
+    monkeypatch.setitem(load_config()["razorpay"], "mock_mode", True)
+    monkeypatch.setitem(load_config(), "shadow_mode", False)
+    monkeypatch.setattr(circuit_breaker, "_breaker", circuit_breaker.CircuitBreaker())
+
 
 @pytest.fixture(scope="session", autouse=True)
 def loaded_model():

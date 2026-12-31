@@ -1,14 +1,4 @@
-"""
-app/scoring/model.py — Model artifact loader.
-
-Loads the pickled ML artifact (XGBoost, calibrator, encoders, and an optional
-IsolationForest) once at startup. The score() method returns a ScoringResult
-with a calibrated probability AND reason codes — never one without the other
-(spec §9.1, §11 invariant #3).
-
-The artifact is loaded lazily on first call, but validated at app startup
-via the lifespan hook in main.py.
-"""
+"""Load a trusted model bundle and score payments with signed TreeSHAP effects."""
 from __future__ import annotations
 
 import hashlib
@@ -20,171 +10,126 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from xgboost import DMatrix, XGBClassifier
 
-from app.scoring.features import CATEGORICAL_COLUMNS, FEATURE_COLUMNS, SUPPORTED_MODEL_COLUMNS, FeatureVector
+from app.scoring.features import CATEGORICAL_COLUMNS, SUPPORTED_MODEL_COLUMNS, FeatureVector
 from app.scoring.reason_codes import ReasonCode, shap_values_to_reasons
 
 logger = logging.getLogger(__name__)
 
-# ── ScoringResult — the indivisible unit of inference output ─────────────────
-
 
 @dataclass(frozen=True)
 class ScoringResult:
-    """
-    Spec §9.1: score() always returns the probability and its reasons together.
-    A caller cannot obtain a score without reasons.
-    """
-    p: float                          # calibrated P(fraud) ∈ [0,1]
-    reasons: list[ReasonCode]         # from the fixed §6.6 vocabulary
-    feature_vector_hash: str          # so explanation can be recomputed/defended
+    p: float
+    reasons: list[ReasonCode]
+    feature_vector_hash: str
     model_version: str
-    raw_xgb_score: float              # internal — for audit log only
-    raw_iso_score: float              # internal — for audit log only
-    shap_values: dict[str, float]     # internal — for audit log, not customer-facing
+    raw_xgb_score: float
+    raw_iso_score: float
+    shap_values: dict[str, float]  # Signed contributions to the XGBoost margin.
 
 
-# ── Model artifact structure ─────────────────────────────────────────────────
-# This must match what ml/train.py pickles.
+def load_verified_artifact(artifact_path: Path, version_path: Path) -> dict[str, Any]:
+    """Check bundle consistency. Both local files must come from a trusted source."""
+    manifest = json.loads(version_path.read_text(encoding="utf-8"))
+    artifact = artifact_path.read_bytes()
+    if hashlib.sha256(artifact).hexdigest() != manifest.get("artifact_sha256"):
+        raise ValueError("Model artifact digest does not match its manifest")
+
+    model = pickle.loads(artifact)
+    for key in ("version", "feature_columns", "metrics", "blend_alpha", "calibrator_type", "data_source"):
+        if manifest.get(key) != model.get(key):
+            raise ValueError(f"Model manifest mismatch for {key}")
+    if not model.get("version"):
+        raise ValueError("Missing model version")
+    columns = model.get("feature_columns")
+    if not columns or len(set(columns)) != len(columns) or not set(columns) <= set(SUPPORTED_MODEL_COLUMNS):
+        raise ValueError("Invalid model feature columns")
+    if model["xgb"].get_booster().feature_names != list(columns):
+        raise ValueError("Model feature order differs from fitted booster")
+    required_encoders = {
+        "ProductCD": "product_encoder", "card4": "card4_encoder", "card6": "card6_encoder",
+        "P_emaildomain": "email_domain_encoder", "DeviceType": "device_type_encoder",
+        "DeviceInfo": "device_info_encoder",
+    }
+    for column, encoder in required_encoders.items():
+        if column in columns and not isinstance(model.get(encoder), dict):
+            raise ValueError(f"Missing fitted encoder for {column}")
+    return model
+
+
+def tree_contributions(classifier: XGBClassifier, rows: np.ndarray) -> np.ndarray:
+    """Explain the same prefix of trees used by predict_proba after early stopping."""
+    booster = classifier.get_booster()
+    best = getattr(classifier, "best_iteration", None)
+    end = best + 1 if best is not None else booster.num_boosted_rounds()
+    inputs = DMatrix(rows, feature_names=booster.feature_names, nthread=1)
+    # The last column is the expected margin (intercept).
+    return booster.predict(inputs, pred_contribs=True, iteration_range=(0, end))
+
 
 class FraudModel:
-    """Wraps the pickled artifact and exposes a single score() method."""
+    """Wrap the fitted encoders, classifier and probability calibration."""
 
     def __init__(self, artifact_path: str | Path, version_path: str | Path):
         self._artifact_path = Path(artifact_path)
         self._version_path = Path(version_path)
         self._model: dict[str, Any] | None = None
-        self._version: str = "unknown"
-        self._feature_columns = tuple(FEATURE_COLUMNS)
 
     def load(self) -> None:
-        """Load artifact from disk. Called once at startup."""
-        if not self._artifact_path.exists():
-            raise FileNotFoundError(
-                f"ML artifact not found at {self._artifact_path}. "
-                "Run: python ml/train.py  to train and pickle the model."
-            )
-
-        logger.info(f"Loading ML artifact from {self._artifact_path}")
-        artifact = self._artifact_path.read_bytes()
-        self._model = pickle.loads(artifact)
-        self._feature_columns = tuple(self._model.get("feature_columns", FEATURE_COLUMNS))
-        if not self._feature_columns or not set(self._feature_columns) <= set(SUPPORTED_MODEL_COLUMNS):
-            raise ValueError("Model artifact has unsupported feature columns")
-        embedded_version = self._model.get("version")
-        self._version = embedded_version or "unknown"
-        if self._version_path.exists():
-            with self._version_path.open(encoding="utf-8") as f:
-                version_info = json.load(f)
-            declared_digest = version_info.get("artifact_sha256")
-            manifest_version = version_info.get("version")
-            digest_mismatch = declared_digest and declared_digest != hashlib.sha256(artifact).hexdigest()
-            version_mismatch = embedded_version and manifest_version != embedded_version
-            if digest_mismatch or version_mismatch:
-                logger.warning(
-                    "Ignoring model manifest %s because it does not match %s",
-                    self._version_path, self._artifact_path,
-                )
-            elif not embedded_version and manifest_version:
-                self._version = manifest_version
-
-        logger.info(f"Model loaded: version={self._version}")
-
-        # Pre-warm SHAP explainer (avoids first-request latency spike)
-        self._prewarm_shap()
-
-    def _prewarm_shap(self) -> None:
-        """Run a dummy SHAP explanation to JIT-compile the explainer."""
-        try:
-            import shap
-            booster = self._model["xgb"]
-            explainer = self._model.get("shap_explainer")
-            if explainer is None:
-                explainer = shap.TreeExplainer(booster)
-                self._model["shap_explainer"] = explainer
-
-            # Dummy row to pre-warm
-            dummy = np.zeros((1, len(self._feature_columns)))
-            _ = explainer.shap_values(dummy)
-            logger.info("SHAP TreeExplainer pre-warmed")
-        except Exception as e:
-            logger.warning(f"SHAP pre-warm failed (non-fatal): {e}")
+        model = load_verified_artifact(self._artifact_path, self._version_path)
+        self._model = model
+        self._feature_columns = tuple(model["feature_columns"])
+        # Check inference, calibration and explanation compatibility at startup.
+        self.score(FeatureVector())
+        logger.info("Model loaded: version=%s", self.version)
 
     @property
     def version(self) -> str:
-        return self._version
+        return self._model["version"] if self._model else "unknown"
 
     def score(self, fv: FeatureVector) -> ScoringResult:
-        """
-        Score a single transaction. Returns probability + reasons (indivisible).
-
-        Pipeline (spec §6.1):
-          1. XGBoost raw score
-          2. Isolation Forest anomaly score
-          3. Blend as additional feature
-          4. Isotonic calibration → P(fraud)
-          5. SHAP TreeExplainer → top reasons
-        """
+        """Score a payment and explain the classifier before calibration."""
         if self._model is None:
             raise RuntimeError("Model not loaded. Call load() first.")
 
-        import shap
-
         X = np.array([fv.to_array(self._feature_columns)], dtype=np.float32)
-
-        # Step 1: XGBoost raw score
+        if not np.isfinite(X).all():
+            raise ValueError("Model features must be finite")
         xgb = self._model["xgb"]
         xgb_raw = float(xgb.predict_proba(X)[0, 1])
 
-        # Step 2: Isolation Forest anomaly score
         iso = self._model.get("iso")
         iso_normalized = 0.0
-        blend_alpha = 1.0
-        if iso is not None:
+        blend_alpha = float(self._model["blend_alpha"])
+        if iso is not None and blend_alpha < 1.0:
             numeric_indices = [i for i, col in enumerate(self._feature_columns) if col not in CATEGORICAL_COLUMNS]
             iso_raw_score = float(iso.score_samples(X[:, numeric_indices])[0])
-            iso_mean = self._model.get("iso_mean")
-            iso_std = self._model.get("iso_std")
-            if iso_mean is not None and iso_std:
-                iso_z = (iso_mean - iso_raw_score) / iso_std
-                iso_normalized = float(np.clip((iso_z + 2) / 4, 0, 1))
-            else:
-                iso_normalized = float(np.clip(-iso_raw_score / 0.7, 0, 1))
-            blend_alpha = float(self._model.get("blend_alpha", 0.75))
+            iso_mean = self._model["iso_mean"]
+            iso_std = self._model["iso_std"]
+            iso_z = (iso_mean - iso_raw_score) / iso_std
+            iso_normalized = float(np.clip((iso_z + 2) / 4, 0, 1))
         blended = blend_alpha * xgb_raw + (1.0 - blend_alpha) * iso_normalized
 
-        # Step 4: Calibration — supports both isotonic and Platt calibrators
         calibrator = self._model["calibrator"]
-        calibrator_type = self._model.get("calibrator_type", "isotonic")
-        if calibrator_type == "platt" or hasattr(calibrator, "predict_proba"):
+        if self._model["calibrator_type"] == "platt":
             p_fraud = float(calibrator.predict_proba([[blended]])[0, 1])
         else:
             p_fraud = float(calibrator.predict([blended])[0])
-        p_fraud = max(0.0, min(1.0, p_fraud))  # clamp to [0,1]
+        if not 0 <= p_fraud <= 1:
+            raise ValueError("Calibrator returned an invalid probability")
 
-        # Step 5: SHAP values from XGBoost branch
-        explainer = self._model.get("shap_explainer")
-        if explainer is None:
-            explainer = shap.TreeExplainer(xgb)
-            self._model["shap_explainer"] = explainer
-
-        shap_vals = explainer.shap_values(X)[0]  # shape: (n_features,)
-        shap_dict: dict[str, float] = {
-            feat: abs(float(shap_vals[i]))
-            for i, feat in enumerate(self._feature_columns)
-        }
-
-        # Add isolation forest as a virtual feature for reason mapping
-        if iso is not None:
-            shap_dict["isolation_forest_score"] = iso_normalized * (1.0 - blend_alpha)
-
+        shap_vals = tree_contributions(xgb, X)[0, :-1]
+        if not np.isfinite(shap_vals).all():
+            raise ValueError("Classifier returned non-finite contributions")
+        shap_dict = dict(zip(self._feature_columns, map(float, shap_vals), strict=True))
         reasons = shap_values_to_reasons(shap_dict, top_n=3)
 
         return ScoringResult(
             p=p_fraud,
             reasons=reasons,
             feature_vector_hash=fv.to_hash(self._feature_columns),
-            model_version=self._version,
+            model_version=self.version,
             raw_xgb_score=xgb_raw,
             raw_iso_score=iso_normalized,
             shap_values=shap_dict,

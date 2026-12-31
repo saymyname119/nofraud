@@ -1,12 +1,9 @@
+# Chosen on the calibration period. See RESULTS.md for tie handling and holdout results.
 thresholds:
-  verify_threshold_ratio: 0.6
+  verify_threshold_ratio: 0.6911632281062583
   amount_buckets:
-  - max_amount: 500
-    min_fraud_prob: 0.77
-  - max_amount: 5000
-    min_fraud_prob: 0.17
   - max_amount: .inf
-    min_fraud_prob: 0.5
+    min_fraud_prob: 0.22198952734470367
 cost_params:
   friction_cost: 50
   review_cost: 5
@@ -17,7 +14,7 @@ circuit_breaker:
   hold_rate_threshold: 0.05
   minimum_sample: 20
   hysteresis_seconds: 60
-  floor_policy_always_on: true
+  max_decisions_per_minute: 120
 idempotency:
   ttl_seconds: 60
 shadow_mode: false
@@ -31,11 +28,9 @@ model:
   version_path: ml/artifact/history/version.json
 velocity_review:
   prior_payments_5min: 5
-step_up:
-  payment_link_expiry_minutes: 15
-  description: Please verify this payment to proceed
+  # Experimental review override. Validate merchant outcomes before enabling.
+  enable_gateway: false
 audit:
-  dlq_path: audit_dlq.jsonl
   genesis_sentinel: '0000000000000000000000000000000000000000000000000000000000000000'
 razorpay:
   mock_mode: true

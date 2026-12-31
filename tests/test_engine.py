@@ -2,7 +2,6 @@ import pytest
 from unittest.mock import AsyncMock, patch
 from app.decision.circuit_breaker import CircuitBreakerStatus
 from app.decision.engine import decide
-from app.scoring.reason_codes import ReasonCode
 
 
 def create_payload(email: str = "normal@example.com", amount: int = 1000):
@@ -25,7 +24,8 @@ async def test_compliance_gate():
         decision = await decide(payload, velocity={})
         assert decision.action == "HOLD"
         assert decision.escalate is True
-        assert ReasonCode.NOVEL_PATTERN.value in decision.reasons
+        assert decision.p_fraud is None
+        assert decision.reasons == []
         assert decision.layer_verdicts["compliance"] == "HOLD_ESCALATE"
 
 
@@ -38,7 +38,8 @@ async def test_blocklist():
         decision = await decide(payload, velocity={})
         assert decision.action == "HOLD"
         assert decision.escalate is False
-        assert ReasonCode.NOVEL_PATTERN.value in decision.reasons
+        assert decision.p_fraud is None
+        assert decision.reasons == []
         assert decision.layer_verdicts["blocklist"] == "HOLD"
 
 
@@ -50,22 +51,27 @@ async def test_allowlist():
         payload = create_payload(email="ceo@company.com")
         decision = await decide(payload, velocity={})
         assert decision.action == "CAPTURE"
+        assert decision.p_fraud is None
         assert decision.layer_verdicts["allowlist"] == "CAPTURE"
 
 
 @pytest.mark.asyncio
 async def test_ml_scoring():
-    # Normal transaction falls through to ML
-    payload = create_payload(amount=50000000)  # Unusually high amount to force HOLD/VERIFY
-    decision = await decide(payload, velocity={})
-    # ML should score it, might VERIFY or HOLD depending on threshold
+    payload = create_payload(amount=50000000)
+    with patch("app.decision.engine.get_breaker") as get_breaker:
+        breaker = AsyncMock()
+        breaker.status.return_value.state = "CLOSED"
+        get_breaker.return_value = breaker
+        decision = await decide(payload, velocity={})
     assert decision.action in ["CAPTURE", "VERIFY", "HOLD"]
-    assert "ml" in decision.layer_verdicts
+    assert decision.scoring_result is not None
+    assert decision.p_fraud == decision.scoring_result.p
+    breaker.record.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_circuit_breaker_override():
-    # When circuit breaker is OPEN, ML is bypassed and defaults to CAPTURE
+    # Open breaker leaves the payment for manual review.
     open_status = CircuitBreakerStatus(
         state="OPEN",
         hold_rate=0.15,
@@ -80,7 +86,38 @@ async def test_circuit_breaker_override():
 
         payload = create_payload(amount=50000000)
         decision = await decide(payload, velocity={})
-        assert decision.action == "CAPTURE"
+        assert decision.action == "VERIFY"
+        assert decision.p_fraud is None
+        assert decision.scoring_result is None
         assert decision.resolving_layer == "circuit_breaker"
         assert decision.layer_verdicts.get("breaker") == "OPEN"
         assert decision.layer_verdicts.get("ml") == "BYPASSED"
+
+
+async def test_authoritative_email_beats_a_conflicting_note():
+    payload = create_payload("  BAD@EXAMPLE.COM  ")
+    payload["notes"] = {"email": "safe@example.com"}
+    rules = {"allowlisted_emails": ["safe@example.com"], "blocklisted_emails": ["bad@example.com"]}
+    with patch("app.decision.engine.get_compliance_lists", return_value=rules):
+        decision = await decide(payload, {})
+    assert decision.action == "HOLD"
+    assert decision.resolving_layer == "blocklist"
+
+
+async def test_email_from_notes_alone_cannot_allowlist_a_payment():
+    payload = create_payload("")
+    payload["notes"] = {"email": "safe@example.com"}
+    with patch("app.decision.engine.get_compliance_lists", return_value={"allowlisted_emails": ["safe@example.com"]}):
+        decision = await decide(payload, {})
+    assert decision.layer_verdicts["allowlist"] == "NO_MATCH"
+
+
+@pytest.mark.parametrize("blocked", ["card_SameCase", "0123"])
+async def test_blocklisted_instrument_precedes_email_allowlist(blocked):
+    payload = create_payload("safe@example.com")
+    payload["card"] = {"id": "card_SameCase", "last4": "0123"}
+    rules = {"allowlisted_emails": ["safe@example.com"], "blocklisted_cards": [blocked]}
+    with patch("app.decision.engine.get_compliance_lists", return_value=rules):
+        result = await decide(payload, {})
+    assert result.action == "HOLD"
+    assert result.resolving_layer == "blocklist"

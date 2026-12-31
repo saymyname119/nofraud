@@ -1,10 +1,15 @@
+import asyncio
 import pytest
 import json
 from datetime import datetime, timedelta, timezone
 from httpx import AsyncClient
 from unittest.mock import patch
-from app.audit.models import AuditRecord
-from tests.test_webhooks import sign_payload
+from sqlalchemy import func, select
+
+from app.audit.models import AuditRecord, CardHistoryRecord, DecisionCache, VelocityRecord
+from app.decision.circuit_breaker import CircuitBreaker
+from app.main import app
+from tests.test_webhooks import authorization, send_authorization, sign_payload
 
 
 @pytest.mark.asyncio
@@ -89,3 +94,41 @@ async def test_stats_report_decisions_without_using_model_scores(client, db_sess
         "held_volume": 1200.25,
         "action_breakdown": {"CAPTURE": 1, "VERIFY": 1, "HOLD": 1, "PASS (shadow)": 1},
     }
+
+
+async def test_demo_and_payments_use_independent_ledgers(client, db_session, monkeypatch):
+    breaker = CircuitBreaker()
+    monkeypatch.setattr(app.state, "demo_snapshot", None)
+    monkeypatch.setattr("app.api.dashboard.get_breaker", lambda: breaker)
+    monkeypatch.setattr("app.decision.engine.get_breaker", lambda: breaker)
+    monkeypatch.setattr("app.api.dashboard.is_razorpay_mock", lambda: False)
+    demo_url = "/api/v1/dashboard/demo"
+    payments_url = "/api/v1/dashboard/snapshot"
+    empty = (await client.get(payments_url)).json()
+    assert empty["gateway"] == "razorpay"
+    assert empty["stats"]["total_volume"] == 0
+
+    with patch("app.action.action_handler.execute", return_value=("SUCCESS", {"mock": True})) as gateway:
+        first, second = await asyncio.gather(client.get(demo_url), client.get(demo_url))
+        assert first.status_code == second.status_code == 200
+        demo = first.json()
+        assert demo == second.json()
+        assert demo["gateway"] == "simulation"
+        assert demo["stats"]["total_volume"] == 285499
+        assert len(demo["payments"]) == demo["stats"]["total_decisions"] == 5
+        assert len(demo["logs"]) == 10 and all(record["hash_valid"] for record in demo["logs"])
+        assert (await client.get(payments_url)).json() == empty
+        assert (await breaker.status()).window_size == 0
+        gateway.assert_not_called()
+        for table in (AuditRecord, CardHistoryRecord, DecisionCache, VelocityRecord):
+            assert await db_session.scalar(select(func.count()).select_from(table)) == 0
+
+        event = authorization({"id": "pay_real_ledger", "amount": 159900, "method": "card"})
+        assert (await send_authorization(client, event)).status_code == 200
+        gateway.assert_awaited_once()
+
+    payments = (await client.get(payments_url)).json()
+    assert payments["stats"]["total_volume"] == 1599
+    assert [record["payment_id"] for record in payments["payments"]] == ["pay_real_ledger"]
+    assert len(payments["logs"]) == 2 and all(record["hash_valid"] for record in payments["logs"])
+    assert (await client.get(demo_url)).json() == demo

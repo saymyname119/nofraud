@@ -40,7 +40,7 @@ async def test_audit_hash_chain_integrity(client: AsyncClient, db_session):
                     "payment_id": record.payment_id,
                     "timestamp": record.timestamp.isoformat() + "Z",
                     "amount": record.amount,
-                    "p_fraud": round(record.p_fraud, 6) if record.p_fraud is not None else None,
+                    "p_fraud": record.p_fraud,
                     "action": record.action,
                     "escalate": record.escalate,
                     "reasons": json.loads(record.reasons) if record.reasons else [],

@@ -1,3 +1,5 @@
+> Historical planning notes. The implemented API, model, gateway safeguards and verification commands are described in [README.md](README.md) and [RESULTS.md](RESULTS.md). The proposals below predate the implementation.
+
 # CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.

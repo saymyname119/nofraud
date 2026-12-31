@@ -1,11 +1,24 @@
 import { Fragment, useState } from 'react';
 import type { PaymentDecision } from '../api';
-import { Clock, ShieldAlert, IndianRupee, ChevronDown, ChevronUp } from 'lucide-react';
+import { Clock, IndianRupee, ChevronDown, ChevronUp } from 'lucide-react';
+import { formatRisk, reasonLabel } from '../paymentDisplay';
 import { RiskGauge } from './RiskGauge';
 import { LayerVerdicts } from './LayerVerdicts';
 
 interface Props {
   payments: PaymentDecision[];
+}
+
+function executionLabel(payment: PaymentDecision) {
+  switch (payment.action_status) {
+    case 'SUCCESS': return payment.action === 'HOLD' ? 'No capture' : 'Completed';
+    case 'FAILED': return 'Failed';
+    case 'UNKNOWN': return 'Outcome unknown';
+    case 'REVIEW_REQUIRED': return 'Review required';
+    case 'PENDING': return 'Pending';
+    case 'SKIPPED': return 'Skipped';
+    default: return 'Unrecorded';
+  }
 }
 
 export function PaymentTable({ payments }: Props) {
@@ -40,9 +53,6 @@ export function PaymentTable({ payments }: Props) {
           <Clock size={20} className="text-secondary" />
           Recent Transactions
         </h3>
-        <span className="badge neutral animate-pulse" style={{ fontSize: '0.65rem' }}>
-          Live
-        </span>
       </div>
       
       <div className="payment-table-container">
@@ -52,22 +62,26 @@ export function PaymentTable({ payments }: Props) {
               <th className="payment-toggle-cell" scope="col" aria-label="Transaction details" />
               <th scope="col">Time</th>
               <th scope="col">Amount</th>
-              <th scope="col">Action</th>
-              <th scope="col" className="hide-mobile">Risk (p_fraud)</th>
+              <th scope="col">Decision</th>
+              <th scope="col" className="hide-mobile">Est. risk</th>
               <th scope="col" className="hide-mobile">Reasons</th>
             </tr>
           </thead>
           <tbody>
-            {payments.map((p, idx) => {
+            {payments.map((p) => {
               const isExpanded = expandedTxId === p.tx_id;
               const detailId = `payment-details-${p.id}`;
+              // Legacy API responses used naive UTC timestamps and 0/1 on policy-only decisions.
+              const timestamp = new Date(/(?:[zZ]|[+-]\d\d:\d\d)$/.test(p.timestamp) ? p.timestamp : p.timestamp + 'Z');
+              const skipped = ['SKIP', 'BYPASSED'].includes(p.layer_verdicts.ml);
+              const score = skipped ? null : p.p_fraud;
+              const outcome = executionLabel(p);
               return (
                 <Fragment key={p.tx_id}>
                   <tr 
                     className="animate-slide-up payment-row"
                     style={{ 
                       borderTop: '1px solid var(--panel-border)',
-                      animationDelay: `${idx * 50}ms`,
                       cursor: 'pointer',
                     }}
                     onClick={() => toggleRow(p.tx_id)}
@@ -88,18 +102,21 @@ export function PaymentTable({ payments }: Props) {
                       </button>
                     </td>
                     <td className="payment-time">
-                      {new Date(p.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                      <time dateTime={p.timestamp} title={timestamp.toLocaleString()}>
+                        {timestamp.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                      </time>
                     </td>
                     <td className="payment-amount">
                       {p.amount === null ? '—' : `₹${p.amount.toLocaleString('en-IN')}`}
                     </td>
                     <td>
                       <span className={`badge ${getActionBadgeClass(p.action)}`}>
-                        {p.action}
+                        {p.action === 'PASS (shadow)' ? 'Shadow' : p.action}
                       </span>
+                      <span className="payment-outcome text-xs" data-status={p.action_status}>{outcome}</span>
                     </td>
                     <td className="hide-mobile">
-                      {p.p_fraud !== null ? (
+                      {score !== null ? (
                         <div className="flex items-center gap-2">
                           <div 
                             style={{
@@ -113,23 +130,22 @@ export function PaymentTable({ payments }: Props) {
                             <div 
                               style={{
                                 height: '100%',
-                                width: `${p.p_fraud * 100}%`,
+                                width: `${score * 100}%`,
                                 background: 'var(--status-info)'
                               }}
                             />
                           </div>
-                          <span className="text-xs font-mono">{p.p_fraud.toFixed(3)}</span>
+                          <span className="text-xs font-mono">{formatRisk(score)}</span>
                         </div>
                       ) : (
-                        <span className="text-xs text-muted">N/A</span>
+                        <span className="text-xs text-muted">Unscored</span>
                       )}
                     </td>
                     <td className="hide-mobile">
                       <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
                         {p.reasons.map((r) => (
-                          <span key={r} className="badge neutral flex items-center gap-1" style={{ fontSize: '0.65rem' }}>
-                            {r.includes('RISK') && <ShieldAlert size={10} style={{ color: 'var(--status-danger)' }} />}
-                            {r}
+                          <span key={r} className="badge neutral payment-reason" title={r}>
+                            {reasonLabel(r)}
                           </span>
                         ))}
                         {p.reasons.length === 0 && <span className="text-xs text-muted">-</span>}
@@ -146,13 +162,13 @@ export function PaymentTable({ payments }: Props) {
                             {/* Risk Gauge */}
                             <div className="expanded-detail-section">
                               <div className="text-xs text-muted uppercase font-semibold" style={{ marginBottom: '0.75rem', letterSpacing: '0.05em' }}>
-                                Risk Score
+                                Estimated risk
                               </div>
                               <div className="flex justify-center">
-                                {p.p_fraud === null ? (
-                                  <span className="text-muted text-sm">Unavailable</span>
+                                {score === null ? (
+                                  <span className="text-muted text-sm">{skipped ? 'Model bypassed' : 'Unavailable'}</span>
                                 ) : (
-                                  <RiskGauge value={p.p_fraud} size={140} label="p(fraud)" />
+                                  <RiskGauge value={score} size={140} label="p(fraud)" />
                                 )}
                               </div>
                             </div>
@@ -174,6 +190,26 @@ export function PaymentTable({ payments }: Props) {
                                 Details
                               </div>
                               <div className="flex-col gap-2 text-xs">
+                                <div className="payment-detail-field">
+                                  <span className="text-muted">Local time</span>
+                                  <span>{timestamp.toLocaleString()}</span>
+                                </div>
+                                {p.shadow_mode && p.layer_verdicts.intended_action && (
+                                  <div className="payment-detail-field">
+                                    <span className="text-muted">Intended decision</span>
+                                    <span>{p.layer_verdicts.intended_action}</span>
+                                  </div>
+                                )}
+                                <div className="payment-detail-field">
+                                  <span className="text-muted">Execution</span>
+                                  <span className="payment-outcome" data-status={p.action_status}>{outcome}</span>
+                                </div>
+                                {p.layer_verdicts.history_source && (
+                                  <div className="payment-detail-field">
+                                    <span className="text-muted">History source</span>
+                                    <span>{p.layer_verdicts.history_source === 'redis' ? 'Redis + SQL' : 'SQL'}</span>
+                                  </div>
+                                )}
                                 <div className="payment-detail-field">
                                   <span className="text-muted">TX ID</span>
                                   <span className="font-mono text-secondary" title={p.tx_id}>
@@ -204,7 +240,7 @@ export function PaymentTable({ payments }: Props) {
                                   <span className="text-muted" style={{ display: 'block', marginBottom: '0.35rem' }}>Reasons</span>
                                   <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
                                     {p.reasons.map((r) => (
-                                      <span key={r} className="badge neutral" style={{ fontSize: '0.6rem' }}>{r}</span>
+                                      <span key={r} className="badge neutral payment-reason" title={r}>{reasonLabel(r)}</span>
                                     ))}
                                     {p.reasons.length === 0 && <span className="text-muted">—</span>}
                                   </div>

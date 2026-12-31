@@ -6,7 +6,8 @@ Tests for the rolling-window circuit breaker (spec §9.4 / CLAUDE.md invariant #
 Covers:
   - Breaker trips when hold_rate > threshold and minimum_sample is satisfied
   - Hysteresis: breaker stays OPEN until hysteresis_seconds pass AND rate drops
-  - Decision engine bypasses ML and defaults to CAPTURE when breaker is OPEN
+  - Decision volume can trip the breaker independently of the hold rate
+  - Open breaker routes ordinary payments to manual review
   - Compliance + blocklist layers still apply when breaker is OPEN
 """
 import pytest
@@ -119,13 +120,7 @@ async def test_breaker_auto_closes_after_hysteresis():
 
 
 @pytest.mark.asyncio
-async def test_engine_captures_when_breaker_open():
-    """
-    With breaker OPEN the engine must:
-    - skip ML (layer_verdicts["ml"] == "BYPASSED")
-    - default to CAPTURE (fail-open invariant)
-    - record breaker state in layer_verdicts
-    """
+async def test_engine_requests_manual_review_when_breaker_open():
     open_status = CircuitBreakerStatus(
         state="OPEN", hold_rate=0.25, window_size=100,
         opened_at=time.monotonic(), reason="test",
@@ -137,7 +132,8 @@ async def test_engine_captures_when_breaker_open():
             mock_get_breaker.return_value = mock_breaker
             decision = await decide(tx_payload(), velocity={})
 
-    assert decision.action == "CAPTURE"
+    assert decision.action == "VERIFY"
+    assert decision.p_fraud is None
     assert decision.layer_verdicts["breaker"] == "OPEN"
     assert decision.layer_verdicts["ml"] == "BYPASSED"
     assert decision.resolving_layer == "circuit_breaker"
@@ -164,3 +160,43 @@ async def test_compliance_still_fires_before_breaker():
     assert decision.action == "HOLD"
     assert decision.escalate is True
     assert decision.layer_verdicts["compliance"] == "HOLD_ESCALATE"
+
+
+async def test_volume_guard_tracks_minute_independently_of_hold_window():
+    breaker = CircuitBreaker()
+    cfg = {**make_cfg(window=10, hysteresis=30), "max_decisions_per_minute": 3}
+    with (
+        patch("app.decision.circuit_breaker.get_circuit_breaker_cfg", return_value=cfg),
+        patch("app.decision.circuit_breaker.time.monotonic", return_value=1000) as clock,
+        patch("app.decision.circuit_breaker.time.time", return_value=1800000000),
+    ):
+        await breaker.record(False)
+        await breaker.record(False)
+        assert (await breaker.status()).state == "CLOSED"
+        clock.return_value = 1050
+        await breaker.record(False)
+        status = await breaker.status()
+        assert status.reason == "High decision volume"
+        assert status.opened_at == 1800000000
+        assert status.state == "OPEN"
+        assert status.decisions_last_minute == 3
+        assert status.window_size == 1
+        assert status.hold_rate == 0
+        clock.return_value = 1060
+        recovering = await breaker.status()
+        assert recovering.state == "OPEN"
+        assert recovering.reason == "Recovery cooldown"
+        clock.return_value = 1080
+        recovered = await breaker.status()
+        assert recovered.state == "CLOSED"
+        assert recovered.opened_at is None
+        assert recovered.decisions_last_minute == 1
+
+
+async def test_hold_threshold_equality_does_not_trip():
+    breaker = CircuitBreaker()
+    cfg = make_cfg(threshold=0.25, min_sample=4)
+    with patch("app.decision.circuit_breaker.get_circuit_breaker_cfg", return_value=cfg):
+        for hold in (True, False, False, False):
+            await breaker.record(hold)
+        assert (await breaker.status()).state == "CLOSED"

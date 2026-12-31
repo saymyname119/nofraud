@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.velocity import compute_velocity, record_transaction
-from app.idempotency import check_cache, store_decision, purge_expired
+from app.idempotency import purge_expired
+from app.scoring.history import HISTORY_5MIN, HISTORY_24HR, HISTORY_RATIO
 from app.audit.models import VelocityRecord, DecisionCache
 
 
@@ -195,3 +196,39 @@ async def test_payload_hash_is_order_independent(db_session: AsyncSession):
     p1 = {"id": "pay_1", "amount": 1000, "email": "a@b.com"}
     p2 = {"email": "a@b.com", "id": "pay_1", "amount": 1000}
     assert _payload_hash(p1) == _payload_hash(p2)
+
+
+async def test_customer_history_reads_both_legacy_and_keyed_email_rows(db_session):
+    when = datetime(2026, 5, 1, 12, tzinfo=timezone.utc)
+    timestamp = int(when.timestamp())
+    prior = make_payment(email=" Alice@Example.com ")
+    prior["notes"] = {"email": "unrelated@example.com"}
+    legacy = VelocityRecord(
+        email="alice@example.com", amount=30, tx_id="old",
+        timestamp=when.replace(tzinfo=None) - timedelta(seconds=90),
+    )
+    db_session.add(legacy)
+    await record_transaction(db_session, prior, "new", received_at=timestamp - 10)
+    keyed = await db_session.scalar(select(VelocityRecord.email).where(VelocityRecord.tx_id == "new"))
+    assert keyed.startswith("hmac:")
+    assert "alice" not in keyed
+    snapshot = await compute_velocity(db_session, make_payment(email="alice@example.com"), received_at=timestamp)
+    assert snapshot["count_tx_5min"] == 2
+    other = await compute_velocity(db_session, make_payment(email="unrelated@example.com"), received_at=timestamp)
+    assert other["count_tx_5min"] == 0
+
+
+async def test_delayed_events_exclude_future_and_same_time_from_both_histories(db_session):
+    event_time = 1_800_000_000
+    payment = {**make_payment(), "card_id": "card_one", "created_at": event_time}
+    receipt_time = event_time + 15 * 60
+    for ordinal, age in enumerate([86401, 86400, 301, 300, 1, 0, -5]):
+        earlier = {**payment, "created_at": event_time - age}
+        await record_transaction(db_session, earlier, f"obs_{ordinal}", received_at=receipt_time)
+    snapshot = await compute_velocity(db_session, payment, received_at=receipt_time)
+    assert snapshot[HISTORY_5MIN] == snapshot["count_tx_5min"] == 2
+    assert snapshot[HISTORY_24HR] == snapshot["count_tx_24hr"] == 4
+    assert snapshot[HISTORY_RATIO] == 1.0
+    assert snapshot["days_since_last"] == pytest.approx(1 / 86400)
+    other = await compute_velocity(db_session, {**payment, "card_id": "card_other"}, received_at=receipt_time)
+    assert other[HISTORY_5MIN] == 0
