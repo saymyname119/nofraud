@@ -9,7 +9,7 @@ Spec §6.4:
   - scale_pos_weight for class imbalance (~3.5% fraud)
   - Small random search over XGBoost hyperparameters
   - IsolationForest fit on numeric features only (unsupervised — never sees labels)
-  - Isotonic calibration on a held-out calibration split (distinct from train/val/test)
+  - Validation and calibration on the middle slice, evaluation on the last slice
   - Artifact: model.pkl + version.json + global_shap.json
 
 Usage:
@@ -18,7 +18,7 @@ Usage:
     python ml/train.py --synthetic   # explicitly generate a synthetic development dataset
 
 The artifact at ml/artifact/model.pkl is the offline benchmark. Run
-python -m ml.train_serving to train the separately configured serving artifact.
+python -m ml.train_history to train the default serving artifact.
 """
 from __future__ import annotations
 
@@ -226,7 +226,7 @@ def load_data(
             id_path,
             usecols=lambda c: c in id_cols,
         )
-        df = tx.merge(identity, on="TransactionID", how="left")
+        df = tx.merge(identity, on="TransactionID", how="left", validate="one_to_one")
     else:
         df = tx
         df["DeviceType"] = None
@@ -365,6 +365,8 @@ def time_split(df: pd.DataFrame, X: pd.DataFrame, y: pd.Series):
     Train: earliest 70%, cal: next 15%, test: final 15% .
     A random split leaks information from linked transactions.
     """
+    if df["TransactionDT"].isna().any():
+        raise ValueError("TransactionDT must be present for all rows")
     order = df["TransactionDT"].argsort()
     n = len(df)
     train_end = int(n * 0.70)
@@ -674,26 +676,14 @@ def evaluate(
 
 
 def compute_global_shap(xgb: XGBClassifier, X_sample: pd.DataFrame) -> dict:
-    """
-    Spec §6.6: Cache global SHAP feature importance once at training time.
-    This is the 'why the model works in general' slide.
-    """
-    try:
-        import shap
-        explainer = shap.TreeExplainer(xgb)
-        sample = X_sample.sample(min(500, len(X_sample)), random_state=42)
-        shap_values = explainer.shap_values(sample)
-        mean_abs = np.abs(shap_values).mean(axis=0)
-        global_importance = {
-            feature: float(mean_abs[i])
-            for i, feature in enumerate(X_sample.columns)
-        }
-        return dict(sorted(global_importance.items(), key=lambda x: x[1], reverse=True))
-    except Exception as e:
-        logger.warning(f"Global SHAP computation failed: {e}")
-        # Fall back to XGBoost's built-in importance
-        imp = xgb.get_booster().get_score(importance_type="gain")
-        return dict(sorted(imp.items(), key=lambda x: x[1], reverse=True))
+    """Aggregate absolute training-sample contributions for the fitted tree prefix."""
+    from app.scoring.model import tree_contributions
+
+    sample = X_sample.sample(min(500, len(X_sample)), random_state=42)
+    effects = tree_contributions(xgb, sample.to_numpy(dtype=np.float32))[:, :-1]
+    means = np.abs(effects).mean(axis=0)
+    importance = dict(zip(sample.columns, map(float, means), strict=True))
+    return dict(sorted(importance.items(), key=lambda item: item[1], reverse=True))
 
 
 # ── Artifact saving ───────────────────────────────────────────────────
@@ -787,11 +777,11 @@ def main():
     df = load_data(fast=args.fast, force_synthetic=args.synthetic, data_dir=args.data_dir)
     y = df["isFraud"].astype(int)
 
-    # 2. Feature engineering
-    X, encoders = build_features(df)
-
-    # 3. Time-based split
-    X_train, y_train, X_cal, y_cal, X_test, y_test = time_split(df, X, y)
+    # Fit category mappings strictly on the training period.
+    train, y_train, calibration, y_cal, test, y_test = time_split(df, df, y)
+    X_train, encoders = build_features(train)
+    X_cal, _ = build_features(calibration, fitted_encoders=encoders)
+    X_test, _ = build_features(test, fitted_encoders=encoders)
 
     # 4. Train XGBoost (use cal set as validation for early stopping)
     xgb = train_xgboost(X_train, y_train, X_cal, y_cal, n_search=args.search_trials)
@@ -820,7 +810,7 @@ def main():
     )
 
     logger.info(f"Training complete! Version: {version}")
-    logger.info("Run python ml/evaluate.py to update threshold table in config.yaml")
+    logger.info("Verify this benchmark with python -m ml.evaluate --artifact-dir ml/artifact --check")
 
 
 if __name__ == "__main__":

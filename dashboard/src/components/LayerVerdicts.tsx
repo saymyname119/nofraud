@@ -1,10 +1,3 @@
-/**
- * LayerVerdicts.tsx — Compact pipeline visualizer for the 6 decision layers.
- *
- * Shows each layer in order with its verdict badge (PASS, HOLD, SKIP, etc.).
- * Matches the spec §9.2 layer order:
- *   1. Compliance → 2. Blocklist → 3. Allowlist → 4. Breaker → 5. ML → 6. Shadow
- */
 import { Shield, Ban, CheckCircle, Zap, Brain, Eye, Activity } from 'lucide-react';
 import type { ReactNode } from 'react';
 
@@ -60,8 +53,10 @@ export function LayerVerdicts({ verdicts, shadowMode }: Props) {
         {LAYERS.map((layer, idx) => {
           const verdict = verdicts[layer.key] || '—';
           const style = getVerdictStyle(verdict);
-          const isResolvingLayer = verdict !== 'PASS' && verdict !== 'NO_MATCH'
-            && verdict !== 'SKIP' && verdict !== 'CLOSED' && verdict !== '—';
+          const resolver = verdicts.resolving_layer === 'circuit_breaker' ? 'breaker' : verdicts.resolving_layer;
+          const isResolvingLayer = resolver
+            ? layer.key === resolver
+            : ['HOLD', 'HOLD_ESCALATE', 'CAPTURE', 'VERIFY', 'OPEN'].includes(verdict);
 
           return (
             <div key={layer.key} className="layer-verdicts-step">
@@ -75,7 +70,7 @@ export function LayerVerdicts({ verdicts, shadowMode }: Props) {
                 className="layer-verdicts-node"
                 style={{
                   borderColor: isResolvingLayer ? style.color : 'var(--panel-border)',
-                  background: isResolvingLayer ? style.bg : 'rgba(0,0,0,0.2)',
+                  background: isResolvingLayer ? style.bg : 'var(--ant-surface-card)',
                   boxShadow: isResolvingLayer ? `0 0 12px ${style.border}` : 'none',
                 }}
               >
@@ -88,7 +83,7 @@ export function LayerVerdicts({ verdicts, shadowMode }: Props) {
                     className="layer-verdicts-verdict"
                     style={{ color: style.color }}
                   >
-                    {verdict}
+                    {verdict.replaceAll('_', ' ')}
                   </span>
                 </div>
               </div>
@@ -96,7 +91,6 @@ export function LayerVerdicts({ verdicts, shadowMode }: Props) {
           );
         })}
 
-        {/* Shadow mode indicator (layer 6) */}
         {shadowMode !== undefined && (
           <div className="layer-verdicts-step">
             <div className="layer-verdicts-connector" />
@@ -104,7 +98,7 @@ export function LayerVerdicts({ verdicts, shadowMode }: Props) {
               className="layer-verdicts-node"
               style={{
                 borderColor: shadowMode ? 'var(--status-warning)' : 'var(--panel-border)',
-                background: shadowMode ? 'var(--status-warning-bg)' : 'rgba(0,0,0,0.2)',
+                background: shadowMode ? 'var(--status-warning-bg)' : 'var(--ant-surface-card)',
               }}
             >
               <div className="layer-verdicts-icon" style={{ color: shadowMode ? 'var(--status-warning)' : 'var(--text-muted)' }}>

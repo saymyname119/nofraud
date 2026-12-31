@@ -24,11 +24,9 @@ import hashlib
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
-
-import numpy as np
 
 from app.scoring.history import HISTORY_COLUMNS, HISTORY_DEFAULTS
 
@@ -211,6 +209,13 @@ def encode_categorical(value: str | None, mapping: dict[str, int]) -> int:
     return mapping.get(str(value).strip().lower(), UNKNOWN_CODE)
 
 
+def payment_email(payment: dict[str, Any]) -> str:
+    """Use the provider's address ahead of optional payment notes."""
+    primary = (payment.get("email") or "").strip()
+    notes = payment.get("notes") or {}
+    return (primary or notes.get("email") or "").strip().lower()
+
+
 def extract_email_domain(email: str | None) -> str | None:
     """Extract domain from an email address."""
     if not email or "@" not in email:
@@ -256,7 +261,7 @@ def build_feature_vector(
     amount_paise = int(payment.get("amount", 0))
     amount = amount_paise / 100.0  # Razorpay amounts are in paise
 
-    email = (notes.get("email") or payment.get("email") or "").lower()
+    email = payment_email(payment)
     email_domain = extract_email_domain(email) or ""
 
     method = (payment.get("method") or "card").strip().lower()
@@ -269,15 +274,17 @@ def build_feature_vector(
     card_network = (card.get("network") or "").lower()
     card_type = (card.get("type") or "").lower()  # credit / debit
 
-    device_info_raw = notes.get("device_info") or payment.get("user_agent") or ""
+    device_info_raw = payment.get("user_agent") or notes.get("device_info") or ""
 
     # Infer device type from user agent / device_info
-    device_type_str = "desktop" if device_info_raw else None
-    ua = device_info_raw.lower()
+    device_type_str = None
+    ua = device_info_raw.lower().strip()
     if "tablet" in ua or "ipad" in ua:
         device_type_str = "tablet"
     elif any(x in ua for x in ["mobile", "android", "iphone", "ios"]):
         device_type_str = "mobile"
+    elif any(x in ua for x in ["windows", "macintosh", "linux", "desktop", "cros"]):
+        device_type_str = "desktop"
 
     # Time features
     now = scored_at or datetime.now(timezone.utc)

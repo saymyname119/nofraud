@@ -2,7 +2,7 @@
 app/audit/models.py — SQLAlchemy ORM models for the append-only audit log.
 
 Spec §9.5 + §11 invariant #7:
-  - Append-only: no UPDATE, no DELETE — enforced at the ORM layer
+  - Append-only: no UPDATE, no DELETE — enforced in the initialized database
   - Each record has previous_log_hash + record_hash (SHA-256 hash chain)
   - Genesis row uses a 64-zero sentinel as previous_log_hash
   - record_hash computed over canonical JSON (sorted keys) of all other fields
@@ -15,7 +15,7 @@ from sqlalchemy import (
     BigInteger, Column, DateTime, Float, Index, Integer, String, Text, Boolean,
     event, exc as sqlalchemy_exc,
 )
-from sqlalchemy.orm import DeclarativeBase, Session
+from sqlalchemy.orm import DeclarativeBase
 
 
 class Base(DeclarativeBase):
@@ -31,6 +31,8 @@ class AuditRecord(Base):
       ACTION_RESULT — written AFTER the Razorpay call completes
     """
     __tablename__ = "audit_log"
+    __table_args__ = (Index("ix_audit_payment_type", "payment_id", "record_type"),
+                      Index("ix_audit_type_timestamp", "record_type", "timestamp"))
 
     id = Column(Integer, primary_key=True, autoincrement=True)
 
@@ -56,7 +58,7 @@ class AuditRecord(Base):
 
     # Action result fields (populated on ACTION_RESULT records)
     action_status = Column(String(20), nullable=True)    # SUCCESS | FAILED | SKIPPED
-    razorpay_response = Column(Text, nullable=True)      # JSON of raw Razorpay response
+    razorpay_response = Column(Text, nullable=True)      # sanitized gateway outcome
 
     # Hash chain (spec §9.5)
     previous_log_hash = Column(String(80), nullable=False)  # sha256:... of previous record
@@ -112,21 +114,33 @@ class CardHistoryRecord(Base):
     amount_minor = Column(BigInteger, nullable=False)
 
 
-# ── Append-only enforcement ───────────────────────────────────────────────────
-# Raises an exception if anyone tries to UPDATE or DELETE from audit_log.
-# This is the ORM-layer enforcement of the append-only invariant (spec §11 #7).
+# Database triggers cover ORM edits, bulk writes and ordinary SQL clients.
+# The database owner controls this protection. Keep a trusted checkpoint elsewhere.
+async def install_audit_guards(connection) -> None:
+    for index in AuditRecord.__table__.indexes:
+        await connection.run_sync(lambda conn: index.create(conn, checkfirst=True))
+    if connection.dialect.name == "sqlite":
+        for operation in ("UPDATE", "DELETE"):
+            await connection.exec_driver_sql(f"""
+                CREATE TRIGGER IF NOT EXISTS audit_no_{operation.lower()}
+                BEFORE {operation} ON audit_log
+                BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END
+            """)
+    elif connection.dialect.name == "postgresql":
+        await connection.exec_driver_sql("""
+            CREATE OR REPLACE FUNCTION reject_audit_mutation() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'audit_log is append-only'; END;
+            $$
+        """)
+        await connection.exec_driver_sql("""
+            CREATE OR REPLACE TRIGGER audit_no_mutation
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON audit_log
+            FOR EACH STATEMENT EXECUTE FUNCTION reject_audit_mutation()
+        """)
 
-@event.listens_for(Session, "after_bulk_update")
-def _block_audit_update(update_context):
-    if update_context.mapper and update_context.mapper.class_ is AuditRecord:
-        raise sqlalchemy_exc.InvalidRequestError(
-            "AuditRecord is append-only. UPDATE operations are not permitted."
-        )
 
-
-@event.listens_for(Session, "after_bulk_delete")
-def _block_audit_delete(delete_context):
-    if delete_context.mapper and delete_context.mapper.class_ is AuditRecord:
-        raise sqlalchemy_exc.InvalidRequestError(
-            "AuditRecord is append-only. DELETE operations are not permitted."
-        )
+@event.listens_for(AuditRecord, "before_update")
+@event.listens_for(AuditRecord, "before_delete")
+def reject_audit_change(mapper, connection, target):
+    raise sqlalchemy_exc.InvalidRequestError("AuditRecord is append-only")

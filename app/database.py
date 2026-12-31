@@ -9,7 +9,7 @@ from typing import AsyncGenerator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 
-from app.audit.models import Base
+from app.audit.models import Base, install_audit_guards
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,8 @@ def get_engine():
         _engine = create_async_engine(
             settings.database_url,
             echo=False,
-            connect_args={"check_same_thread": False},
+            connect_args={"timeout": 15} if settings.database_url.startswith("sqlite") else {},
+            pool_pre_ping=True,
         )
     return _engine
 
@@ -46,7 +47,15 @@ async def init_db() -> None:
     engine = get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    logger.info("Database initialised (SQLite WAL mode recommended for production)")
+        await install_audit_guards(conn)
+    logger.info("Initialized %s ledger", engine.dialect.name)
+
+
+async def close_db() -> None:
+    global _engine, _session_factory
+    if _engine is not None:
+        await _engine.dispose()
+    _engine = _session_factory = None
 
 
 async def begin_payment_write(session: AsyncSession) -> None:
@@ -62,6 +71,7 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
     """FastAPI async dependency yielding a database session."""
     factory = get_session_factory()
     async with factory() as session:
+        session.info["payment_ledger"] = True
         try:
             yield session
             await session.commit()

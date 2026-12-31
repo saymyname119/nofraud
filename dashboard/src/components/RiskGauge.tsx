@@ -1,3 +1,5 @@
+import { formatRisk } from '../paymentDisplay';
+
 /**
  * RiskGauge.tsx — Pure SVG semicircular gauge for p_fraud (0→1).
  *
@@ -65,11 +67,11 @@ export function RiskGauge({ value, size = 120, label }: Props) {
           y={cy - 6}
           textAnchor="middle"
           fill="var(--text-primary)"
-          fontSize={size * 0.22}
+          fontSize={size * 0.14}
           fontWeight="700"
           fontFamily="'Inter', monospace"
         >
-          {(clamped * 100).toFixed(1)}%
+          {formatRisk(clamped)}
         </text>
 
         {label && (
@@ -105,5 +107,5 @@ function describeArc(
   const sweep = startAngle - endAngle;
   const largeArc = sweep > Math.PI ? 1 : 0;
 
-  return `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 0 ${x2} ${y2}`;
+  return `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2}`;
 }

@@ -9,6 +9,7 @@ from app.decision.cost import select_action
 from app.scoring.model import get_model
 from app.scoring.history import HISTORY_5MIN, HISTORY_1HR, HISTORY_24HR, HISTORY_RATIO
 from app.scoring.pipeline import score_payment
+from app.velocity import compute_velocity, record_transaction
 
 
 async def test_prediction_uses_bundled_model_without_payment_side_effects(client, db_session):
@@ -158,6 +159,10 @@ async def test_custom_history_rejects_invalid_rows_before_scoring(client, method
     [
         {"amount_inr": "0"},
         {"amount_inr": "10.005"},
+        {"amount_inr": "NaN"},
+        {"amount_inr": "Infinity"},
+        {"amount_inr": "10000000000.00"},
+        {"amount_inr": True},
         {"method": "unsupported"},
         {"email_domain": "someone@example.com"},
         {"email_domain": "example..com"},
@@ -169,3 +174,39 @@ async def test_prediction_rejects_invalid_inputs(client, overrides):
         "/api/v1/predictions", json={"amount_inr": "499", "method": "upi", **overrides}
     )
     assert response.status_code == 422
+
+
+async def test_custom_preview_matches_ledger_at_each_history_boundary(client, db_session):
+    instant = datetime(2026, 8, 25, 12, tzinfo=timezone.utc)
+    now = int(instant.timestamp())
+    current = {
+        "amount": 49925, "method": "card", "currency": "INR", "card_id": "card_acme",
+        "card": {"network": "visa", "type": "debit", "last4": "1234"},
+        "created_at": now, "email": "test@example.com",
+    }
+    history = []
+    for index, age in enumerate((86401, 86400, 3601, 3600, 301, 300, 1)):
+        previous = {**current, "amount": 50000 + index, "created_at": now - age}
+        await record_transaction(db_session, previous, f"payment_{index}", received_at=now)
+        history.append({
+            "paid_at": (instant - timedelta(seconds=age)).isoformat(),
+            "amount_inr": f"{previous['amount'] / 100:.2f}",
+        })
+    velocity = await compute_velocity(db_session, current, received_at=now)
+    score = await score_payment(current, velocity, scored_at=instant)
+    with (
+        patch("app.api.predictions.datetime", wraps=datetime) as clock,
+        patch("app.api.predictions.score_payment", wraps=score_payment) as scorer,
+    ):
+        clock.now.return_value = instant
+        response = await client.post("/api/v1/predictions/compare/custom", json={
+            "payment": {
+                "amount_inr": "499.25", "method": "card",
+                "card_network": "visa", "card_type": "debit", "email_domain": "example.com",
+            },
+            "history": history,
+        })
+    assert response.status_code == 200
+    preview = scorer.await_args_list[-1].args[1]
+    assert preview == pytest.approx(velocity)
+    assert response.json()[1]["prediction"]["p_fraud"] == pytest.approx(score.p)

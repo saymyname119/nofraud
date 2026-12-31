@@ -1,21 +1,18 @@
 services:
   aegispay:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: aegispay-app
+    build: .
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
-      - APP_ENV=production
-      - LOG_LEVEL=INFO
-      - DATABASE_URL=sqlite+aiosqlite:////app/data/aegispay.db
-      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-rzp_test_MOCK}
-      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-MOCK}
-      - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-MOCK}
+      APP_ENV: production
+      DATABASE_URL: sqlite+aiosqlite:////app/data/aegispay.db
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?Run python scripts/init_env.py first}
+      HISTORY_SECRET: ${HISTORY_SECRET:?Set HISTORY_SECRET in .env}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?Set RAZORPAY_WEBHOOK_SECRET in .env}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
     volumes:
-      # Persist SQLite database and any local audit files
       - aegispay-data:/app/data
 
 volumes:

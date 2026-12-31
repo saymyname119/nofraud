@@ -14,31 +14,30 @@ from app.scoring.pipeline import score_payment
 from app.scoring.reason_codes import ReasonCode
 
 router = APIRouter()
-MINUTES_PER_DAY = 24 * 60
 MAX_HISTORY_PAYMENTS = 50
-PaymentAmount = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
+PaymentAmount = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2, allow_inf_nan=False)]
 
 
 class PriorPayment(NamedTuple):
     amount_inr: float
-    minutes_ago: float
+    seconds_ago: float
 
 
 SAMPLE_HISTORIES: tuple[tuple[str, tuple[PriorPayment, ...]], ...] = (
     ("No history", ()),
     ("Steady customer", (
-        PriorPayment(620, 8 * 60),
-        PriorPayment(485, 5 * MINUTES_PER_DAY),
-        PriorPayment(780, 7 * MINUTES_PER_DAY),
-        PriorPayment(550, 14 * MINUTES_PER_DAY),
+        PriorPayment(620, 8 * 3600),
+        PriorPayment(485, 5 * 86400),
+        PriorPayment(780, 7 * 86400),
+        PriorPayment(550, 14 * 86400),
     )),
     ("Recent payment burst", (
-        PriorPayment(420, 0.4),
-        PriorPayment(500, 0.95),
-        PriorPayment(475, 1.4),
-        PriorPayment(580, 2.05),
-        PriorPayment(540, 3.1),
-        PriorPayment(460, 4.25),
+        PriorPayment(420, 24),
+        PriorPayment(500, 57),
+        PriorPayment(475, 84),
+        PriorPayment(580, 123),
+        PriorPayment(540, 186),
+        PriorPayment(460, 255),
     )),
 )
 
@@ -50,24 +49,20 @@ def _history_velocity(
     if not payments:
         return {}, None
 
-    ages = [payment.minutes_ago for payment in payments]
-    recent_5m = sum(age <= 5 for age in ages)
-    recent_1h = sum(age <= 60 for age in ages)
-    recent_24h = sum(age <= MINUTES_PER_DAY for age in ages)
+    ages = [payment.seconds_ago for payment in payments]
+    recent_5m = sum(age <= HISTORY_WINDOWS[HISTORY_5MIN] for age in ages)
+    recent_1h = sum(age <= HISTORY_WINDOWS[HISTORY_1HR] for age in ages)
+    recent_amounts = [
+        payment.amount_inr for payment in payments
+        if payment.seconds_ago <= HISTORY_WINDOWS[HISTORY_24HR]
+    ]
+    recent_24h = len(recent_amounts)
     average = fmean(payment.amount_inr for payment in payments)
     recent_card_count = int(is_card and recent_24h > 0)
     card_history = {}
     if is_card:
-        counts = {
-            feature: sum(0 < age * 60 <= seconds for age in ages)
-            for feature, seconds in HISTORY_WINDOWS.items()
-        }
-        recent_amounts = [
-            payment.amount_inr for payment in payments
-            if 0 < payment.minutes_ago * 60 <= HISTORY_WINDOWS[HISTORY_24HR]
-        ]
         card_history = card_history_features(
-            (counts[HISTORY_5MIN], counts[HISTORY_1HR], counts[HISTORY_24HR]),
+            (recent_5m, recent_1h, recent_24h),
             amount_inr,
             fmean(recent_amounts) if recent_amounts else None,
         )
@@ -80,8 +75,8 @@ def _history_velocity(
         "amount_vs_avg": amount_inr / average,
         "unique_emails_card": recent_card_count,
         "unique_cards_email": recent_card_count,
-        "days_since_last": min(ages) / MINUTES_PER_DAY,
-        "days_since_first": max(ages) / MINUTES_PER_DAY,
+        "days_since_last": min(ages) / 86400,
+        "days_since_first": max(ages) / 86400,
         **card_history,
     }, average
 
@@ -122,7 +117,7 @@ class CustomHistoryInput(BaseModel):
 
 
 class PredictionResult(BaseModel):
-    p_fraud: float
+    p_fraud: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
     reasons: list[ReasonCode]
     model_version: str
     suggested_action: Action
@@ -202,7 +197,7 @@ async def compare_custom_history(details: CustomHistoryInput) -> list[HistoryPre
         seconds_ago = (scored_at - entry.paid_at).total_seconds()
         if seconds_ago <= 0:
             raise HTTPException(status_code=422, detail=f"Previous payment {index} must be dated before now.")
-        payments.append(PriorPayment(float(entry.amount_inr), seconds_ago / 60))
+        payments.append(PriorPayment(float(entry.amount_inr), seconds_ago))
 
     histories = (("Without history", ()), ("With your history", tuple(payments)))
     return await _compare_histories(details.payment, histories, scored_at)

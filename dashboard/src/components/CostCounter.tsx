@@ -8,7 +8,7 @@ interface Props {
 
 const actions = [
   { key: 'CAPTURE', label: 'Capture', color: 'var(--status-success)' },
-  { key: 'VERIFY', label: 'Verify', color: 'var(--status-info)' },
+  { key: 'VERIFY', label: 'Manual review', color: 'var(--status-info)' },
   { key: 'HOLD', label: 'Hold', color: 'var(--status-warning)' },
   { key: 'PASS (shadow)', label: 'Shadow pass', color: 'var(--text-muted)' },
 ] as const;
@@ -37,11 +37,13 @@ export function CostCounter({ stats, demo }: Props) {
             <IndianRupee size={32} />
             {stats.held_volume.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
           </div>
-          <span className="text-xs text-secondary">Across {stats.action_breakdown.HOLD} hold decisions</span>
+          <span className="text-xs text-secondary">
+            Across {stats.action_breakdown.HOLD} hold {stats.action_breakdown.HOLD === 1 ? 'decision' : 'decisions'}
+          </span>
         </div>
 
         <div className="flex-col gap-2">
-          <span className="text-muted text-sm uppercase font-semibold tracking-wider">Verify decisions</span>
+          <span className="text-muted text-sm uppercase font-semibold tracking-wider">Manual review</span>
           <div className="text-4xl font-bold" style={{ color: 'var(--status-info)' }}>
             {stats.action_breakdown.VERIFY.toLocaleString('en-IN')}
           </div>
@@ -53,7 +55,7 @@ export function CostCounter({ stats, demo }: Props) {
             <IndianRupee size={24} />
             {stats.total_volume.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
           </div>
-          <span className="text-xs text-secondary">Across {stats.total_decisions} decisions</span>
+          <span className="text-xs text-secondary">Across {stats.total_decisions} {stats.total_decisions === 1 ? 'decision' : 'decisions'}</span>
         </div>
       </div>
 
@@ -61,7 +63,7 @@ export function CostCounter({ stats, demo }: Props) {
         <div style={{ marginTop: '1.5rem' }}>
           <div className="flex justify-between text-xs" style={{ marginBottom: '0.5rem' }}>
             <span className="text-muted uppercase font-semibold tracking-wider">Decision breakdown</span>
-            <span className="text-secondary">{total} decisions</span>
+            <span className="text-secondary">{total} {total === 1 ? 'decision' : 'decisions'}</span>
           </div>
           <div className="action-bar-container">
             {breakdown.filter(({ count }) => count > 0).map(({ key, label, color, count }) => (

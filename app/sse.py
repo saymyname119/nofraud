@@ -1,60 +1,35 @@
-"""
-app/sse.py — Server-Sent Events Broadcaster
+"""Bounded dashboard update queues. REST snapshots remain authoritative."""
 
-Provides a simple pub/sub pattern for broadcasting new decisions
-and audit logs to connected dashboard clients in real-time.
-"""
 import asyncio
 import json
-import logging
 from typing import AsyncGenerator
-
-logger = logging.getLogger(__name__)
 
 
 class SSEBroadcaster:
     def __init__(self):
-        self.queues: list[asyncio.Queue] = []
+        self.queues: set[asyncio.Queue[str]] = set()
 
-    def subscribe(self) -> asyncio.Queue:
-        """Add a new client subscriber."""
-        queue = asyncio.Queue()
-        self.queues.append(queue)
-        logger.info(f"SSE client connected. Total clients: {len(self.queues)}")
+    def subscribe(self) -> asyncio.Queue[str]:
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=32)
+        self.queues.add(queue)
         return queue
 
-    def unsubscribe(self, queue: asyncio.Queue) -> None:
-        """Remove a client subscriber."""
-        if queue in self.queues:
-            self.queues.remove(queue)
-            logger.info(f"SSE client disconnected. Total clients: {len(self.queues)}")
-
     async def broadcast(self, event_type: str, data: dict) -> None:
-        """Send an event to all connected clients."""
-        if not self.queues:
-            return
-
-        # Format according to SSE standard:
-        # event: event_type\n
-        # data: JSON\n\n
         payload = f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
-        
-        # We put the message in all queues concurrently
         for queue in self.queues:
-            await queue.put(payload)
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(payload)
 
-    async def event_generator(self, queue: asyncio.Queue) -> AsyncGenerator[str, None]:
-        """Yield events from the queue indefinitely until client disconnects."""
+    async def event_generator(self, queue: asyncio.Queue[str]) -> AsyncGenerator[str, None]:
         try:
             while True:
-                # Wait for next event
-                message = await queue.get()
-                yield message
-        except asyncio.CancelledError:
-            # Raised when the client disconnects (FastAPI detects disconnection)
-            pass
+                try:
+                    yield await asyncio.wait_for(queue.get(), timeout=15)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
         finally:
-            self.unsubscribe(queue)
+            self.queues.discard(queue)
 
-# Global singleton broadcaster
+
 broadcaster = SSEBroadcaster()

@@ -4,11 +4,10 @@ tests/test_reason_codes.py
 Tests for the SHAP-to-reason-code translation layer (spec §6.6).
 
 Covers:
-  - Top-N ordering by SHAP magnitude
-  - Deduplication: multiple features that map to the same code count once
-  - Empty input always returns at least [NOVEL_PATTERN]
+  - Top-N ordering by signed SHAP contribution
+  - Contributions are summed for each family
+  - Missing or nonpositive contributions return a neutral explanation
   - Unknown features fall back to NOVEL_PATTERN
-  - The fixed vocabulary has exactly 6 codes
 """
 import pytest
 from app.scoring.reason_codes import (
@@ -30,9 +29,9 @@ from app.scoring.features import (
 # ── Vocabulary completeness ───────────────────────────────────────────────────
 
 
-def test_reason_code_vocabulary_size():
-    """The fixed vocabulary must have exactly 6 codes (spec §6.6)."""
-    assert len(ReasonCode) == 6
+def test_associated_attributes_do_not_imply_account_novelty():
+    reasons = shap_values_to_reasons({"card4": 0.6, "DeviceType": 0.4, "P_emaildomain": 0.2})
+    assert reasons == [ReasonCode.CARD_DETAILS, ReasonCode.DEVICE_TYPE, ReasonCode.EMAIL_DOMAIN]
 
 
 def test_all_codes_have_details():
@@ -47,10 +46,14 @@ def test_all_codes_have_details():
 # ── shap_values_to_reasons ────────────────────────────────────────────────────
 
 
-def test_empty_shap_returns_novel_pattern():
-    """Empty SHAP dict must return [NOVEL_PATTERN] — always at least one reason."""
-    reasons = shap_values_to_reasons({})
-    assert reasons == [ReasonCode.NOVEL_PATTERN]
+@pytest.mark.parametrize("effects", [{}, {"card4": -0.9}, {"card4": -0.5, "card6": 0.5}])
+def test_empty_or_nonpositive_effects_get_a_neutral_explanation(effects):
+    assert shap_values_to_reasons(effects) == [ReasonCode.NO_POSITIVE_DRIVERS]
+
+
+def test_net_effects_exclude_protective_and_cancelled_features():
+    effects = {"card4": -0.8, "card6": 0.6, "DeviceType": -0.3, "P_emaildomain": 0.2}
+    assert shap_values_to_reasons(effects) == [ReasonCode.EMAIL_DOMAIN]
 
 
 def test_single_feature_returns_correct_code():
@@ -61,7 +64,7 @@ def test_single_feature_returns_correct_code():
 
 
 def test_top_n_ordering():
-    """Reasons are ordered by descending SHAP magnitude."""
+    """Reasons are ordered by descending contribution."""
     shap = {
         FEAT_AMOUNT: 0.9,           # → AMOUNT_ANOMALY (highest)
         FEAT_COUNT_TX_5MIN: 0.5,    # → VELOCITY_HIGH
@@ -76,7 +79,7 @@ def test_top_n_ordering():
 def test_deduplication_same_code():
     """
     Multiple features mapping to the same code must only appear once,
-    with the entry ranked at the position of the highest-magnitude feature.
+    with the entry ranked by their net contribution.
     """
     shap = {
         FEAT_COUNT_TX_5MIN: 0.9,   # VELOCITY_HIGH

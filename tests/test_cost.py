@@ -11,7 +11,11 @@ Covers:
 """
 import pytest
 from unittest.mock import patch
-from app.decision.cost import select_action, break_even_probability, threshold_for_amount
+from app.decision.cost import (
+    apply_velocity_review, break_even_probability, expected_cost_allow, expected_cost_hold,
+    select_action, threshold_for_amount,
+)
+from app.scoring.history import HISTORY_5MIN
 
 
 MOCK_COST_PARAMS = {
@@ -29,7 +33,9 @@ MOCK_THRESHOLDS = [
 
 
 @pytest.fixture(autouse=True)
-def mock_config():
+def mock_config(monkeypatch):
+    from app.config import load_config
+    monkeypatch.setitem(load_config()["thresholds"], "verify_threshold_ratio", 0.6)
     with patch("app.decision.cost.get_cost_params", return_value=MOCK_COST_PARAMS):
         with patch("app.decision.cost.get_amount_thresholds", return_value=MOCK_THRESHOLDS):
             yield
@@ -122,20 +128,18 @@ def test_cost_breakdown_amount_is_rupees():
 
 
 def test_break_even_formula_sanity():
-    """
-    break_even_probability must satisfy:  p* = (F + c) / (h * L + F + c)
-    where L = amount * (1 - recovery_rate)
-    """
+    """The two cost functions must cross at the computed interior cutoff."""
     amount = 10000.0
     F = MOCK_COST_PARAMS["friction_cost"]
     c = MOCK_COST_PARAMS["review_cost"]
     h = MOCK_COST_PARAMS["hold_efficacy"]
     r = MOCK_COST_PARAMS["recovery_rate"]
     L = amount * (1 - r)
-    expected = (F + c) / (h * L + F + c)
+    expected = (F + c) / (h * L + F)
 
     result = break_even_probability(amount)
     assert result == pytest.approx(expected, rel=1e-6)
+    assert expected_cost_allow(result, amount) == pytest.approx(expected_cost_hold(result, amount))
 
 
 def test_break_even_increases_with_smaller_amounts():
@@ -146,7 +150,18 @@ def test_break_even_increases_with_smaller_amounts():
 
 
 def test_break_even_capped_at_one():
-    """For pathological (near-zero) amounts, break-even must be capped at 1.0."""
-    # With amount=0, L=0, denominator = h*0 + F + c = F + c, numerator = F + c → p* = 1.0
-    result = break_even_probability(0.0)
-    assert result <= 1.0
+    assert break_even_probability(0.0) == 1.0
+
+
+@pytest.mark.parametrize("probability", [-0.01, 1.001, float("inf"), float("nan")])
+def test_invalid_score_never_defaults_to_capture(probability):
+    with pytest.raises(ValueError):
+        select_action(probability, 1000)
+
+
+def test_velocity_rule_uses_email_or_stable_card_history_without_double_counting():
+    with patch("app.decision.cost.get_velocity_review_limit", return_value=5):
+        assert apply_velocity_review("CAPTURE", {HISTORY_5MIN: 5}) == ("VERIFY", True)
+        assert apply_velocity_review("HOLD", {"count_tx_5min": 5}) == ("HOLD", False)
+        velocity = {"count_tx_5min": 3, HISTORY_5MIN: 3, "count_card_5min": 10}
+        assert apply_velocity_review("CAPTURE", velocity) == ("CAPTURE", False)

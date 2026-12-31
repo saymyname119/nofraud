@@ -106,8 +106,8 @@ async def test_webhook_requests_verification_for_a_recent_burst(client, db_sessi
     assert decided["layer_verdicts"]["ml"] == "CAPTURE"
     assert decided["layer_verdicts"]["velocity_review"] == "VERIFY"
     assert "VELOCITY_HIGH" in decided["reasons"]
-    assert action["action_status"] == "SUCCESS"
-    assert action["razorpay_response"]["mock"] is True
+    assert action["action_status"] == "REVIEW_REQUIRED"
+    assert action["razorpay_response"]["capture_requested"] is False
 
 
 async def test_webhook_scores_earlier_payments_on_same_card(client, db_session, monkeypatch):
@@ -212,7 +212,7 @@ async def test_concurrent_payments_execute_once_and_keep_audit_chain(client, db_
 
 @pytest.mark.parametrize(
     ("probability", "expected_action"),
-    [(0.2, "CAPTURE"), (0.6, "VERIFY"), (0.9, "HOLD")],
+    [(0.02, "CAPTURE"), (0.2, "VERIFY"), (0.9, "HOLD")],
 )
 async def test_mock_gateway_action_and_audit(client, db_session, monkeypatch, probability, expected_action):
     monkeypatch.setattr("app.action.razorpay_client.is_razorpay_mock", lambda: True)
@@ -224,9 +224,9 @@ async def test_mock_gateway_action_and_audit(client, db_session, monkeypatch, pr
 
     decision, result = await get_all_records(db_session)
     assert decision["action"] == expected_action
-    assert result["action_status"] == "SUCCESS"
+    assert result["action_status"] == ("REVIEW_REQUIRED" if expected_action == "VERIFY" else "SUCCESS")
     gateway_response = result["razorpay_response"]
-    if expected_action == "HOLD":
-        assert gateway_response["action"] == "HOLD"
+    if expected_action in {"VERIFY", "HOLD"}:
+        assert gateway_response == {"action": expected_action, "capture_requested": False}
     else:
         assert gateway_response["mock"] is True

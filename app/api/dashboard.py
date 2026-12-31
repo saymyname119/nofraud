@@ -14,10 +14,11 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.audit.log import get_all_records
 from app.audit.models import AuditRecord
-from app.config import is_razorpay_mock
+from app.config import get_circuit_breaker_cfg, is_razorpay_mock
 from app.database import get_session
 from app.decision.circuit_breaker import CircuitBreaker, get_breaker
 from app.demo import demo_ledger
@@ -26,34 +27,48 @@ from app.sse import broadcaster
 router = APIRouter()
 
 
+def _read_json(raw: str | None, default):
+    try:
+        value = json.loads(raw) if raw else default
+        return value if isinstance(value, type(default)) else default
+    except ValueError:
+        return default
+
+
 @router.get("/payments")
 async def get_recent_payments(
     limit: Annotated[int, Query(ge=1, le=1000)] = 50,
     session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
     """Return the most recent DECIDED records."""
+    outcome = aliased(AuditRecord)
+    latest_status = (
+        select(outcome.action_status)
+        .where(outcome.tx_id == AuditRecord.tx_id, outcome.action_status.is_not(None))
+        .order_by(outcome.id.desc()).limit(1).scalar_subquery()
+    )
     stmt = (
-        select(AuditRecord)
+        select(AuditRecord, latest_status)
         .where(AuditRecord.record_type == "DECIDED")
         .order_by(desc(AuditRecord.id))
         .limit(limit)
     )
     result = await session.execute(stmt)
-    records = result.scalars().all()
 
     payments = []
-    for r in records:
+    for r, status in result:
         payments.append({
             "id": r.id,
             "tx_id": r.tx_id,
             "payment_id": r.payment_id,
-            "timestamp": r.timestamp.isoformat(),
+            "timestamp": r.timestamp.isoformat() + "Z",
+            "action_status": status or "PENDING",
             "amount": r.amount,
             "action": r.action,
-            "p_fraud": r.p_fraud,
-            "reasons": json.loads(r.reasons) if r.reasons else [],
+            "p_fraud": r.p_fraud if r.model_version != "n/a" else None,
+            "reasons": _read_json(r.reasons, []),
             "shadow_mode": r.shadow_mode,
-            "layer_verdicts": json.loads(r.layer_verdicts) if r.layer_verdicts else {},
+            "layer_verdicts": _read_json(r.layer_verdicts, {}),
         })
     return {"payments": payments}
 
@@ -74,7 +89,7 @@ async def get_stats(session: AsyncSession = Depends(get_session)) -> dict[str, A
     """Summarize recorded decision counts and amounts over the last 24 hours."""
     yesterday = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
     stmt = (
-        select(AuditRecord.action, func.count(), func.coalesce(func.sum(AuditRecord.amount), 0))
+        select(AuditRecord.action, func.count(), func.coalesce(func.sum(func.round(AuditRecord.amount * 100)), 0))
         .where(AuditRecord.record_type == "DECIDED")
         .where(AuditRecord.timestamp >= yesterday)
         .group_by(AuditRecord.action)
@@ -85,7 +100,8 @@ async def get_stats(session: AsyncSession = Depends(get_session)) -> dict[str, A
     total_decisions = 0
     action_breakdown = {"CAPTURE": 0, "VERIFY": 0, "HOLD": 0, "PASS (shadow)": 0}
 
-    for action, count, volume in result:
+    for action, count, minor_units in result:
+        volume = int(minor_units) / 100
         total_decisions += count
         total_volume += volume
         if action in action_breakdown:
@@ -95,7 +111,7 @@ async def get_stats(session: AsyncSession = Depends(get_session)) -> dict[str, A
 
     return {
         "period": "24h",
-        "total_volume": total_volume,
+        "total_volume": round(total_volume, 2),
         "held_volume": held_volume,
         "total_decisions": total_decisions,
         "action_breakdown": action_breakdown,
@@ -104,10 +120,18 @@ async def get_stats(session: AsyncSession = Depends(get_session)) -> dict[str, A
 
 async def _breaker_state(breaker: CircuitBreaker) -> dict[str, Any]:
     status = await breaker.status()
+    config = get_circuit_breaker_cfg()
     return {
         "state": status.state,
         "hold_rate": round(status.hold_rate, 4),
         "opened_at": status.opened_at,
+        "reason": status.reason,
+        "window_size": status.window_size,
+        "window_seconds": config["hold_rate_window_seconds"],
+        "minimum_sample": config["minimum_sample"],
+        "hold_rate_threshold": config["hold_rate_threshold"],
+        "decisions_last_minute": status.decisions_last_minute,
+        "max_decisions_per_minute": config.get("max_decisions_per_minute"),
     }
 
 
@@ -150,5 +174,6 @@ async def sse_events():
     queue = broadcaster.subscribe()
     return StreamingResponse(
         broadcaster.event_generator(queue),
-        media_type="text/event-stream"
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -38,7 +38,7 @@ def demo_payments(now: int) -> list[dict]:
 
 async def simulate_action(decision: DecisionResult, _payment: dict) -> tuple[str, dict]:
     action = decision.effective_action
-    status = "SKIPPED" if action == "PASS (shadow)" else "SUCCESS"
+    status = {"PASS (shadow)": "SKIPPED", "VERIFY": "REVIEW_REQUIRED"}.get(action, "SUCCESS")
     return status, {"mock": True, "action": action}
 
 
@@ -53,7 +53,7 @@ async def demo_ledger() -> AsyncIterator[tuple[AsyncSession, CircuitBreaker]]:
             now = int(datetime.now(timezone.utc).timestamp())
             for payment in demo_payments(now):
                 await process_authorization(
-                    session, payment, received_at=now, execute_action=simulate_action, breaker=breaker,
+                    session, payment, received_at=now, execute_action=simulate_action, breaker=breaker, simulated=True,
                 )
             yield session, breaker
     finally:

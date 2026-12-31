@@ -49,7 +49,7 @@ export function CircuitBreakerPanel({ status }: Props) {
             <div className="text-sm font-semibold" style={{ letterSpacing: '0.02em' }}>
               Circuit Breaker
             </div>
-            <div className="text-xs text-muted">ML scoring gate</div>
+            <div className="text-xs text-muted">{isOpen ? 'Manual review' : 'ML scoring enabled'}</div>
           </div>
         </div>
 
@@ -61,7 +61,7 @@ export function CircuitBreakerPanel({ status }: Props) {
       {/* Hold rate bar */}
       <div>
         <div className="flex justify-between text-xs" style={{ marginBottom: '0.35rem' }}>
-          <span className="text-muted">Hold Rate</span>
+          <span className="text-muted">Hold rate</span>
           <span className="font-semibold" style={{ fontFamily: "'Inter', monospace" }}>
             {(status.hold_rate * 100).toFixed(1)}%
           </span>
@@ -76,16 +76,24 @@ export function CircuitBreakerPanel({ status }: Props) {
             style={{
               height: '100%', borderRadius: 3,
               width: `${Math.min(status.hold_rate * 100, 100)}%`,
-              background: isOpen
-                ? 'var(--status-warning)'
-                : status.hold_rate > 0.03
-                  ? 'var(--status-warning)'
-                  : 'var(--status-success)',
+              background: isOpen ? 'var(--status-warning)' : 'var(--status-success)',
               transition: 'width 0.6s ease, background 0.4s ease',
             }}
           />
         </div>
       </div>
+      {isOpen && <p role="status" className="breaker-warning">{status.reason || 'Scoring paused'}</p>}
+      {status.hold_rate_threshold != null && (
+        <div className="breaker-limits text-xs text-muted">
+          <p>{status.window_size} scored in {status.window_seconds % 60 === 0
+            ? `${status.window_seconds / 60} min` : `${status.window_seconds}s`}</p>
+          <p>Opens above {status.hold_rate_threshold.toLocaleString('en-IN', { style: 'percent', maximumFractionDigits: 2 })} holds
+            {' '}once {status.minimum_sample} decisions are scored.</p>
+          {status.max_decisions_per_minute != null && (
+            <p>Last minute · {status.decisions_last_minute} of {status.max_decisions_per_minute} decisions</p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
